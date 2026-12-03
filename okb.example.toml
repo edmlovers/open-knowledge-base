@@ -1,0 +1,72 @@
+# okb configuration.
+#
+# This file declares which options exist. Users pick from them in the UI when
+# they create a knowledge base. Secrets are never written here: only the name
+# of the environment variable that holds them.
+#
+# Embedding model entries used by a knowledge base are immutable: changing
+# `model` or `dimensions`, or removing the entry, makes the server refuse to
+# start. To switch models, add a new entry with a new id.
+
+version = 1
+
+[server]
+bind = "127.0.0.1:8080"
+
+[app_db]
+url_env = "APP_DATABASE_URL"
+
+# ---------------------------------------------------------------- providers --
+
+[providers.openai]
+kind = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+
+[providers.ollama]
+kind = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[providers.cohere]
+kind = "cohere"
+api_key_env = "COHERE_API_KEY"
+
+# --------------------------------------------------------- embedding models --
+
+[[embedding_models]]
+id = "openai-small"
+provider = "openai"
+model = "text-embedding-3-small"
+dimensions = 1536
+display_name = "OpenAI text-embedding-3-small"
+
+[[embedding_models]]
+id = "local-nomic"
+provider = "ollama"
+model = "nomic-embed-text"
+dimensions = 768
+display_name = "nomic-embed-text (Ollama)"
+query_prefix = "search_query: "
+document_prefix = "search_document: "
+
+[[embedding_models]]
+id = "cohere-embed-v4"
+provider = "cohere"
+model = "embed-v4.0"
+dimensions = 1024
+display_name = "Cohere embed v4"
+
+# ------------------------------------------------------------ rerank models --
+
+[[rerank_models]]
+id = "cohere-rerank"
+provider = "cohere"
+model = "rerank-v3.5"
+display_name = "Cohere rerank 3.5"
+
+# ------------------------------------------------------------ vector stores --
+
+[vector_stores.main]
+kind = "pgvector"
+url_env = "VECTOR_DATABASE_URL"
+display_name = "Main pgvector"

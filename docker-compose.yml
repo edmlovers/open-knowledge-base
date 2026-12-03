@@ -1,0 +1,52 @@
+# Local development dependencies: app database, vector database, S3 (MinIO).
+# The okb server itself runs on the host with `cargo run -p okb-cli -- serve`.
+#
+# The app DB and the vector DB are deliberately separate databases.
+
+services:
+  app-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: okb
+      POSTGRES_PASSWORD: okb
+      POSTGRES_DB: okb
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - app-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U okb -d okb"]
+      interval: 5s
+      retries: 10
+
+  vector-db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: okb
+      POSTGRES_PASSWORD: okb
+      POSTGRES_DB: okb_vectors
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - vector-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U okb -d okb_vectors"]
+      interval: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: okb
+      MINIO_ROOT_PASSWORD: okb-secret
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio:/data
+
+volumes:
+  app-db:
+  vector-db:
+  minio:
