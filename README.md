@@ -1,45 +1,193 @@
-# open-knowledge-base
+<h1 align="center">Open Knowledge Base</h1>
 
-An open-source, self-hosted knowledge base service in Rust, in the spirit of
-AWS Bedrock Knowledge Bases: point it at documents in S3, it parses, chunks,
-embeds and indexes them, and serves a Bedrock-compatible `Retrieve` API with
-hybrid search, metadata filters and reranking.
+<p align="center">
+  <strong>Self-hosted retrieval for RAG, written in Rust.</strong><br>
+  Point it at your documents in S3, and it parses, chunks, embeds and indexes them,<br>
+  then serves a <code>Retrieve</code> API compatible with Amazon Bedrock Knowledge Bases.
+</p>
 
-> Status: early development. Nothing works end to end yet.
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange.svg">
+  <img alt="Rust 1.85+" src="https://img.shields.io/badge/rust-1.85%2B-dea584.svg">
+</p>
 
-## Layout
+> [!WARNING]
+> **Open Knowledge Base is in early development.** The architecture and extension points are in place, but ingestion and retrieval are not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
+
+---
+
+## Why
+
+Managed knowledge-base services make retrieval-augmented generation easy, but they tie your data, your embedding model and your vector database to one cloud. Open Knowledge Base gives you the same workflow on infrastructure you control:
+
+- **Bring your own models.** Use any embedding or rerank provider: OpenAI, Cohere, or anything that speaks the OpenAI API, such as Ollama, vLLM or LM Studio.
+- **Bring your own vector database.** Vector stores are pluggable; pgvector comes first.
+- **Keep your client code.** The data plane follows the Bedrock Agent Runtime `Retrieve` API, so existing AWS SDK code works by changing only the endpoint.
+- **Run it anywhere.** A single Rust binary with an embedded web UI, plus Postgres.
+
+## Features
+
+The checklist tracks what the first release will contain.
+
+**Ingestion**
+- [ ] S3 and S3-compatible data sources (MinIO, Cloudflare R2), synced incrementally: only new, changed or deleted documents are processed
+- [ ] Realtime ingestion and deletion of individual documents by S3 URI
+- [ ] Built-in parsers for text, Markdown, HTML, CSV, DOCX and PDF (text layer)
+- [ ] Structure-aware parsing (headings, lists, tables, page numbers), designed to support more formats and parsing strategies
+- [ ] Fixed-size, token-based chunking with overlap
+- [ ] Per-document metadata from `<file>.metadata.json` sidecar files
+
+**Retrieval**
+- [ ] `Retrieve` with the same request and response format as Bedrock Knowledge Bases
+- [ ] Semantic and hybrid (keyword + vector, fused with Reciprocal Rank Fusion) search
+- [ ] Metadata filters with the full Bedrock operator set (`equals`, `in`, `startsWith`, `andAll`, `orAll`, …)
+- [ ] Optional reranking
+
+**Operations**
+- [ ] Many knowledge bases per instance, each with many data sources
+- [ ] Admin-curated catalog of embedding models, rerank models and vector stores in one config file
+- [ ] Web UI to manage knowledge bases and data sources, run and monitor syncs, and try queries in a retrieval playground
+- [ ] Secrets read from environment variables, never stored in the config file or returned by the API
+
+## How it works
+
+```
+                  ┌───────────────────────── okb ─────────────────────────┐
+ S3 / MinIO ────▶ │ Ingestion   fetch → parse → chunk → embed → upsert ───┼──▶ ┌────────────┐
+                  │                                                       │    │ Vector DB  │
+ AWS SDK ───────▶ │ Retrieve    embed query → search → rerank → results ◀─┼─── │ (pgvector) │
+                  │                                                       │    └────────────┘
+ Web UI ────────▶ │ Control plane API                                     │
+                  └───────────────────────────┬───────────────────────────┘
+                                              ▼
+                                      ┌───────────────┐
+                                      │    App DB     │  knowledge bases, data sources,
+                                      │  (Postgres)   │  documents, ingestion jobs
+                                      └───────────────┘
+```
+
+- A **knowledge base** owns one index in a vector store and is bound to one embedding model for its whole life.
+- A **data source** belongs to a knowledge base and says where documents come from and how to parse and chunk them.
+- **Chunks live only in the vector database.** The app database holds configuration and state, never document content.
+- Chunk ids are derived deterministically from the document, its version and the processing config, so retrying ingestion never duplicates data.
+
+## Getting started
+
+### Prerequisites
+
+- [Rust](https://rustup.rs/) 1.85 or newer
+- [Node.js](https://nodejs.org/) 24 and [pnpm](https://pnpm.io/)
+- Docker with the Compose plugin
+
+### Run from source
+
+```sh
+git clone https://github.com/edmlovers/open-knowledge-base.git
+cd open-knowledge-base
+
+# App database, vector database (pgvector) and MinIO
+docker compose up -d
+
+cp .env.example .env
+cp okb.example.toml okb.toml
+
+# Validate the configuration, then start the server
+cargo run -p okb-cli -- check-config
+cargo run -p okb-cli -- serve           # http://127.0.0.1:8080/healthz
+
+# In another terminal: the web UI, proxying API calls to the server
+cd ui && pnpm install && pnpm dev       # http://127.0.0.1:5173
+```
+
+## Configuration
+
+The config file is where the operator decides **which options exist**. When users create a knowledge base, they pick from this catalog in the UI.
+
+```toml
+version = 1
+
+[server]
+bind = "127.0.0.1:8080"
+
+[app_db]
+url_env = "APP_DATABASE_URL"            # name of the env var, never the value
+
+[providers.openai]
+kind = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+
+[[embedding_models]]
+id = "openai-small"                     # stable id that knowledge bases reference
+provider = "openai"
+model = "text-embedding-3-small"
+dimensions = 1536
+
+[vector_stores.main]
+kind = "pgvector"
+url_env = "VECTOR_DATABASE_URL"
+```
+
+See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
+
+An embedding model entry used by a knowledge base is **immutable**. Changing its `model` or `dimensions`, or removing it, would make the stored vectors meaningless, so the server refuses to start. To move to a new model, add an entry with a new id and create a new knowledge base.
+
+## Bedrock compatibility
+
+| API | Status |
+|---|---|
+| `Retrieve` | Planned for v1 |
+| `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
+| `StartIngestionJob` / `StopIngestionJob` equivalents | Planned for v1, in the control-plane API |
+| `RetrieveAndGenerate` (+ streaming) | Later |
+| Control plane (`CreateKnowledgeBase`, IAM, ARNs) | Not planned: Open Knowledge Base has its own REST API |
+
+## Roadmap
+
+After the first release, in rough order of priority:
+
+- Authentication (API keys, SigV4 for AWS SDK clients) and multi-tenancy
+- `RetrieveAndGenerate` with citations and streaming
+- Durable, resumable ingestion that scales across replicas
+- Hierarchical and semantic chunking
+- External and LLM-based parsers, OCR
+- More vector stores (Qdrant, OpenSearch) and data sources (local files, web crawler, Confluence, SharePoint)
+- Metrics, tracing and production deployment guides
+
+## Project layout
 
 ```
 crates/
-  okb-core              domain types and extension traits (providers, vector stores,
-                        data sources, parsers, chunkers)
-  okb-providers         embedding / rerank adapters (OpenAI-compatible, Cohere)
+  okb-core              domain types and extension traits
+  okb-providers         embedding and rerank providers
   okb-vector-pgvector   pgvector vector store
   okb-source-s3         S3 data source
   okb-parsers           built-in document parsers
   okb-ingest            ingestion pipeline
-  okb-query             Retrieve: hybrid search (RRF), reranking, filters
-  okb-server            HTTP server: control plane, Bedrock-compatible data plane, UI
+  okb-query             retrieval: hybrid search, reranking, filters
+  okb-server            HTTP server: control plane, data plane, web UI
   okb-cli               the `okb` binary
 ui/                     web UI (Vue 3, Naive UI)
-okb.example.toml        example configuration
 ```
 
-## Development
+Each adapter is its own crate behind a trait in `okb-core`, so a new provider, vector store, data source or parser does not touch the core.
 
-Requirements: Rust (stable), Node 24 with pnpm, Docker.
+## Contributing
+
+Contributions are welcome once the core lands. Until then, issues with questions, use cases and feedback on the design are the most helpful.
+
+Before opening a pull request:
 
 ```sh
-docker compose up -d                 # app Postgres, vector Postgres (pgvector), MinIO
-cp .env.example .env
-cp okb.example.toml okb.toml
-
-cargo run -p okb-cli -- check-config
-cargo run -p okb-cli -- serve        # http://127.0.0.1:8080/healthz
-
-cd ui && pnpm install && pnpm dev    # proxies API calls to the server
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd ui && pnpm build
 ```
 
 ## License
 
-Apache-2.0
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Open Knowledge Base is an independent project. It is not affiliated with, endorsed by, or sponsored by Amazon Web Services. Amazon Bedrock and AWS are trademarks of Amazon.com, Inc. or its affiliates.
