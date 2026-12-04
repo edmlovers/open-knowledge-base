@@ -56,7 +56,7 @@
           "knowledge-bases"
         ],
         "summary": "Creates a knowledge base.",
-        "description": "Checks that the embedding model returns vectors of the declared size,\nthen creates the knowledge base's table in the vector store.",
+        "description": "Checks that the embedding model returns vectors of the declared size and\nthat the table exists and fits the model and field mapping.",
         "operationId": "createKnowledgeBase",
         "requestBody": {
           "content": {
@@ -80,7 +80,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or the model returned vectors of another size",
+            "description": "Invalid request, the table is missing or does not fit, or the model returned vectors of another size",
             "content": {
               "application/json": {
                 "schema": {
@@ -90,7 +90,7 @@
             }
           },
           "409": {
-            "description": "The name is taken",
+            "description": "The name or the table is taken",
             "content": {
               "application/json": {
                 "schema": {
@@ -254,12 +254,21 @@
       "CreateStorageConfiguration": {
         "type": "object",
         "required": [
-          "vectorStoreId"
+          "vectorStoreId",
+          "tableName"
         ],
         "properties": {
           "vectorStoreId": {
             "type": "string",
             "description": "An id from `GET /v1/vector-stores`."
+          },
+          "tableName": {
+            "type": "string",
+            "description": "A table you created in that store, as `table` or `schema.table`.\nIt must have the mapped columns, okb's bookkeeping columns and a\nvector index; `okb vector-table sql` prints a matching schema.\nOne table per knowledge base."
+          },
+          "fieldMapping": {
+            "$ref": "#/components/schemas/FieldMapping",
+            "description": "Which columns hold what. Each field defaults to the column name in\nthe schema `okb vector-table sql` prints."
           }
         },
         "additionalProperties": false
@@ -327,22 +336,30 @@
       },
       "FieldMapping": {
         "type": "object",
-        "required": [
-          "vectorField",
-          "textField",
-          "metadataField"
-        ],
+        "description": "The table's columns for okb's fields, as in Bedrock's RDS field mapping.",
         "properties": {
+          "primaryKeyField": {
+            "type": "string",
+            "description": "Primary key, holding the chunk id (`text` or `uuid`). Default `id`.",
+            "default": "id"
+          },
           "vectorField": {
-            "type": "string"
+            "type": "string",
+            "description": "`vector(n)` with the model's dimensions. Default `embedding`.",
+            "default": "embedding"
           },
           "textField": {
-            "type": "string"
+            "type": "string",
+            "description": "`text`, the chunk text. Default `text`.",
+            "default": "text"
           },
           "metadataField": {
-            "type": "string"
+            "type": "string",
+            "description": "`jsonb`, the chunk metadata that filters run on. Default `metadata`.",
+            "default": "metadata"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "KnowledgeBase": {
         "type": "object",
@@ -468,14 +485,14 @@
         "description": "Fixed at creation.",
         "required": [
           "vectorStoreId",
-          "indexName",
+          "tableName",
           "fieldMapping"
         ],
         "properties": {
           "vectorStoreId": {
             "type": "string"
           },
-          "indexName": {
+          "tableName": {
             "type": "string",
             "description": "The knowledge base's table in the vector store."
           },

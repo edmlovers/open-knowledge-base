@@ -1,3 +1,5 @@
+mod vector_table;
+
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -36,6 +38,9 @@ enum Command {
     Migrate,
     /// Validate the configuration file and exit.
     CheckConfig,
+    /// Create the table a knowledge base stores its chunks in.
+    #[command(subcommand)]
+    VectorTable(vector_table::VectorTableCommand),
 }
 
 #[tokio::main]
@@ -77,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
             println!("app database: {applied} migration(s) applied, schema is up to date");
             Ok(())
         }
+        Command::VectorTable(command) => vector_table::run(&config, command).await,
         Command::Serve => {
             let state = AppState::from_env(config).await?;
             okb_server::serve(state).await.context("server failed")

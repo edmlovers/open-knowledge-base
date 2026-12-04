@@ -68,12 +68,6 @@ impl KnowledgeBase {
         }
         Ok(())
     }
-
-    /// The table okb creates for a knowledge base: `kb_` plus its id in hex.
-    /// Short enough that derived index names stay within Postgres' 63 bytes.
-    pub fn managed_index_name(id: KnowledgeBaseId) -> String {
-        format!("kb_{}", id.0.simple())
-    }
 }
 
 /// The embedding model a KB was created with, copied from the config
@@ -92,24 +86,30 @@ pub struct EmbeddingSnapshot {
 pub struct StorageConfiguration {
     /// Name of a `[vector_stores.*]` entry in the config.
     pub vector_store_id: String,
-    /// Table / index / collection name in that store. One per KB.
+    /// Table / index / collection name in that store, created by the user
+    /// before the KB (okb never creates or drops it). One per KB.
     pub index_name: String,
     pub field_mapping: FieldMapping,
-    /// Whether okb created the index (and may drop it when the KB is deleted).
-    pub managed: bool,
 }
 
+/// Which of the user's columns hold what, as in Bedrock's RDS field mapping.
+/// Bookkeeping columns okb needs besides these have fixed names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldMapping {
+    /// Holds the chunk id.
+    pub primary_key_field: String,
     pub vector_field: String,
+    /// Holds the chunk text.
     pub text_field: String,
+    /// Holds the chunk metadata (`jsonb`), which filters run on.
     pub metadata_field: String,
 }
 
 impl Default for FieldMapping {
     fn default() -> Self {
         Self {
+            primary_key_field: "id".into(),
             vector_field: "embedding".into(),
             text_field: "text".into(),
             metadata_field: "metadata".into(),

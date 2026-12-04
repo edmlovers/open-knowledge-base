@@ -97,6 +97,10 @@ cargo run -p okb-cli -- check-config
 cargo run -p okb-cli -- migrate         # run again after each upgrade
 cargo run -p okb-cli -- serve           # http://127.0.0.1:8080/healthz
 
+# Before creating a knowledge base, create its table in the vector store
+cargo run -p okb-cli -- vector-table sql --table docs --embedding-model local-nomic          # print the SQL
+cargo run -p okb-cli -- vector-table sql --table docs --embedding-model local-nomic --apply  # or run it
+
 # In another terminal: the web UI, proxying API calls to the server
 cd ui && pnpm install && pnpm dev       # http://127.0.0.1:5173
 ```
@@ -131,6 +135,14 @@ url_env = "VECTOR_DATABASE_URL"
 ```
 
 See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
+
+### Vector tables
+
+Like Bedrock with its own vector stores, Open Knowledge Base never creates or drops tables in your vector database. Each knowledge base uses one table that you create beforehand and name when you create the knowledge base (`table` or `schema.table`). `okb vector-table sql` prints the recommended schema for a model, so a DBA can review it, and `--apply` runs it.
+
+A table needs the four mapped columns (primary key, `vector(n)` sized to the model, `text`, `jsonb` metadata), whose names you choose in the field mapping, plus fixed bookkeeping columns: `document_id`, `data_source_id`, `document_version`, `source_uri` and `text_search`. It also needs an HNSW or IVFFlat index on the vector. Creating a knowledge base checks all of this and explains what is missing.
+
+### Immutable model entries
 
 An embedding model entry used by a knowledge base is **immutable**. Changing its `model` or `dimensions`, or removing it, would make the stored vectors meaningless, so the server refuses to start. To move to a new model, add an entry with a new id and create a new knowledge base.
 

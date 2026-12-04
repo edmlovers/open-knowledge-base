@@ -9,12 +9,13 @@ CREATE TABLE knowledge_bases (
     embedding_model_id   text NOT NULL,
     embedding_model      text NOT NULL,
     embedding_dimensions integer NOT NULL CHECK (embedding_dimensions > 0),
+    -- The user's table in the vector store and how its columns map.
     vector_store_id      text NOT NULL,
     index_name           text NOT NULL,
+    primary_key_field    text NOT NULL,
     vector_field         text NOT NULL,
     text_field           text NOT NULL,
     metadata_field       text NOT NULL,
-    managed_index        boolean NOT NULL,
     default_search_type  text NOT NULL CHECK (default_search_type IN ('SEMANTIC', 'HYBRID')),
     status               text NOT NULL CHECK (status IN ('CREATING', 'ACTIVE', 'DELETING', 'FAILED')),
     created_at           timestamptz NOT NULL,
@@ -28,12 +29,12 @@ CREATE FUNCTION knowledge_bases_keep_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     IF (NEW.embedding_model_id, NEW.embedding_model, NEW.embedding_dimensions,
-        NEW.vector_store_id, NEW.index_name, NEW.vector_field, NEW.text_field,
-        NEW.metadata_field, NEW.managed_index)
+        NEW.vector_store_id, NEW.index_name, NEW.primary_key_field, NEW.vector_field,
+        NEW.text_field, NEW.metadata_field)
        IS DISTINCT FROM
        (OLD.embedding_model_id, OLD.embedding_model, OLD.embedding_dimensions,
-        OLD.vector_store_id, OLD.index_name, OLD.vector_field, OLD.text_field,
-        OLD.metadata_field, OLD.managed_index)
+        OLD.vector_store_id, OLD.index_name, OLD.primary_key_field, OLD.vector_field,
+        OLD.text_field, OLD.metadata_field)
     THEN
         RAISE EXCEPTION 'the embedding model and storage of knowledge base % cannot change', OLD.id
             USING ERRCODE = 'check_violation';

@@ -1,17 +1,12 @@
 //! Knowledge base endpoints against a real Postgres + pgvector (testcontainers)
 //! and a stub OpenAI-compatible embedding server.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use okb_core::ids::DataSourceId;
-use okb_core::model::KnowledgeBaseStatus;
-use okb_core::vector::{
-    ChunkRecord, DeleteSelector, IndexRef, IndexSpec, ScoredChunk, StoredDocumentVersion,
-    VectorQuery, VectorStore, VectorStoreCapabilities,
-};
-use okb_server::VectorStores;
+use okb_core::ids::KnowledgeBaseId;
+use okb_core::model::FieldMapping;
+use okb_core::vector::{IndexRef, IndexSpec};
+use okb_vector_pgvector::PgVectorStore;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -56,7 +51,6 @@ async fn start_stub() -> String {
 
 struct Harness {
     _container: ContainerAsync<GenericImage>,
-    state: AppState,
     app: Router,
     vectors: PgPool,
     db: AppDb,
@@ -143,8 +137,7 @@ async fn harness(migrate: bool) -> Harness {
     let state = AppState::new(config, db.clone(), &env).expect("state");
     Harness {
         _container: container,
-        app: router(state.clone()),
-        state,
+        app: router(state),
         vectors,
         db,
     }
@@ -192,32 +185,29 @@ impl Harness {
         .await
     }
 
-    async fn vector_column(&self, table: &str) -> Option<String> {
-        sqlx::query_scalar(
-            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute
-             WHERE attrelid = to_regclass($1) AND attname = 'embedding'",
-        )
-        .bind(table)
-        .fetch_optional(&self.vectors)
-        .await
-        .expect("query")
-    }
-
-    async fn vector_tables(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE tablename LIKE 'kb\\_%'")
-            .fetch_one(&self.vectors)
+    /// What a user does before creating a KB: create the table.
+    async fn create_table(&self, table: &str, dimensions: u32, fields: FieldMapping) {
+        PgVectorStore::new(self.vectors.clone())
+            .create_table(&IndexSpec {
+                index: IndexRef {
+                    knowledge_base_id: KnowledgeBaseId::new(),
+                    index_name: table.into(),
+                    field_mapping: fields,
+                },
+                dimensions,
+            })
             .await
-            .expect("count")
+            .expect("create table");
     }
 }
 
-fn request(name: &str, model: &str) -> Value {
+fn request(name: &str, model: &str, table: &str) -> Value {
     json!({
         "name": name,
         "knowledgeBaseConfiguration": {
             "vectorKnowledgeBaseConfiguration": { "embeddingModelId": model }
         },
-        "storageConfiguration": { "vectorStoreId": "main" },
+        "storageConfiguration": { "vectorStoreId": "main", "tableName": table },
     })
 }
 
@@ -227,14 +217,28 @@ async fn creates_lists_and_gets_a_knowledge_base() {
     let (status, list) = h.get("/v1/knowledge-bases").await;
     assert_eq!((status, list), (StatusCode::OK, json!({ "items": [] })));
 
-    let mut body = request("docs", "small");
+    // The user's own table, in its own schema with its own column names.
+    sqlx::query("CREATE SCHEMA kb")
+        .execute(&h.vectors)
+        .await
+        .expect("schema");
+    let fields = FieldMapping {
+        primary_key_field: "chunk_id".into(),
+        vector_field: "vec".into(),
+        text_field: "body".into(),
+        metadata_field: "meta".into(),
+    };
+    h.create_table("kb.docs", 8, fields).await;
+    let mut body = request("docs", "small", "kb.docs");
     body["description"] = json!("Product docs");
     body["defaultSearchType"] = json!("HYBRID");
+    body["storageConfiguration"]["fieldMapping"] = json!({
+        "primaryKeyField": "chunk_id", "vectorField": "vec", "textField": "body", "metadataField": "meta",
+    });
     let (status, kb) = h.create(body).await;
     assert_eq!(status, StatusCode::CREATED, "{kb}");
 
     let id = kb["knowledgeBaseId"].as_str().expect("id").to_owned();
-    let table = format!("kb_{}", id.replace('-', ""));
     assert_eq!(kb["name"], "docs");
     assert_eq!(kb["description"], "Product docs");
     assert_eq!(kb["status"], "ACTIVE");
@@ -247,32 +251,38 @@ async fn creates_lists_and_gets_a_knowledge_base() {
         kb["storageConfiguration"],
         json!({
             "vectorStoreId": "main",
-            "indexName": table,
-            "fieldMapping": { "vectorField": "embedding", "textField": "text", "metadataField": "metadata" },
+            "tableName": "kb.docs",
+            "fieldMapping": {
+                "primaryKeyField": "chunk_id", "vectorField": "vec", "textField": "body", "metadataField": "meta",
+            },
         })
     );
     // The provider-side model name is stored but never returned.
     assert!(!kb.to_string().contains("vec-8"), "{kb}");
 
-    // The KB's own table exists in the vector database, sized to the model.
-    assert_eq!(h.vector_column(&table).await.as_deref(), Some("vector(8)"));
-
     let (status, got) = h.get(&format!("/v1/knowledge-bases/{id}")).await;
     assert_eq!((status, &got), (StatusCode::OK, &kb));
 
-    let (_, second) = h.create(request("notes", "small")).await;
+    // The default field mapping matches what `okb vector-table sql` creates.
+    h.create_table("notes", 8, FieldMapping::default()).await;
+    let (status, second) = h.create(request("notes", "small", "notes")).await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    assert_eq!(
+        second["storageConfiguration"]["fieldMapping"],
+        json!({ "primaryKeyField": "id", "vectorField": "embedding", "textField": "text", "metadataField": "metadata" })
+    );
     let (status, list) = h.get("/v1/knowledge-bases").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["items"], json!([second, kb]), "newest first");
 
     // The snapshot of the model is stored, and the database refuses changes.
     let stored =
-        h.db.get_knowledge_base(okb_core::ids::KnowledgeBaseId(id.parse().expect("uuid")))
+        h.db.get_knowledge_base(KnowledgeBaseId(id.parse().expect("uuid")))
             .await
             .expect("get")
             .expect("exists");
     assert_eq!(stored.embedding.model, "vec-8");
-    let err = sqlx::query("UPDATE knowledge_bases SET embedding_dimensions = 16")
+    let err = sqlx::query("UPDATE knowledge_bases SET index_name = 'other'")
         .execute(h.db.pool())
         .await
         .unwrap_err();
@@ -280,76 +290,89 @@ async fn creates_lists_and_gets_a_knowledge_base() {
 }
 
 #[tokio::test]
-async fn rejects_invalid_requests_without_leaving_anything_behind() {
+async fn rejects_invalid_requests_without_recording_anything() {
     let h = harness(true).await;
+    h.create_table("docs", 8, FieldMapping::default()).await;
+    h.create_table("wide", 16, FieldMapping::default()).await;
 
-    // The model returns 8 dimensions but the catalog declares 16.
-    let (status, body) = h.create(request("liar", "misdeclared")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let message = body["message"].as_str().expect("message");
-    assert!(
-        message.contains("8 dimensions") && message.contains("16"),
-        "{message}"
-    );
-
+    let custom = |field: &str, column: &str| {
+        let mut b = request("x", "small", "docs");
+        b["storageConfiguration"]["fieldMapping"] = json!({ field: column });
+        b
+    };
     for (body, expected) in [
-        (request("x", "nope"), "unknown embedding model"),
+        // The model returns 8 dimensions but the catalog declares 16.
+        (request("x", "misdeclared", "wide"), "8 dimensions"),
+        // The table does not fit the model.
+        (
+            request("x", "small", "wide"),
+            "vector(16), expected vector(8)",
+        ),
+        (request("x", "small", "missing"), "okb vector-table sql"),
+        (custom("textField", "content"), "no column content"),
+        (custom("textField", "embedding"), "mapped twice"),
+        (request("x", "small", "Bad-Name"), "not a valid name"),
+        (request("x", "nope", "docs"), "unknown embedding model"),
         (
             {
-                let mut b = request("x", "small");
+                let mut b = request("x", "small", "docs");
                 b["storageConfiguration"]["vectorStoreId"] = json!("nope");
                 b
             },
             "unknown vector store",
         ),
-        (request("bad name", "small"), "name"),
-        (request("x", "cohere"), "cannot call yet"),
+        (request("bad name", "small", "docs"), "name"),
+        (request("x", "cohere", "docs"), "cannot call yet"),
         (
             {
-                let mut b = request("x", "small");
+                let mut b = request("x", "small", "docs");
                 b["description"] = json!("d".repeat(201));
                 b
             },
             "description",
         ),
+        // Unknown fields are rejected, so a typo never silently picks a default.
+        (custom("textFeld", "body"), "textFeld"),
+        (
+            {
+                let mut b = request("x", "small", "docs");
+                b["storageConfiguration"]["indexName"] = json!("docs");
+                b
+            },
+            "indexName",
+        ),
     ] {
         let (status, res) = h.create(body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {res}");
+        let message = res["message"].as_str().expect("JSON message");
         assert!(
-            res["message"].as_str().expect("message").contains(expected),
-            "{res}"
+            message.contains(expected),
+            "{expected:?} not in {message:?}"
         );
     }
 
-    // Unknown fields are rejected, so a typo never silently picks a default.
-    let mut body = request("x", "small");
-    body["storageConfiguration"]["indexName"] = json!("mine");
-    let (status, res) = h.create(body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
-    assert!(
-        res["message"]
-            .as_str()
-            .expect("JSON message")
-            .contains("indexName"),
-        "{res}"
-    );
-
     let (status, list) = h.get("/v1/knowledge-bases").await;
     assert_eq!((status, list), (StatusCode::OK, json!({ "items": [] })));
-    assert_eq!(h.vector_tables().await, 0);
 }
 
 #[tokio::test]
 async fn reports_conflicts_provider_failures_and_missing_knowledge_bases() {
     let h = harness(true).await;
+    h.create_table("docs", 8, FieldMapping::default()).await;
+    h.create_table("other", 8, FieldMapping::default()).await;
 
-    let (status, _) = h.create(request("docs", "small")).await;
+    let (status, _) = h.create(request("docs", "small", "docs")).await;
     assert_eq!(status, StatusCode::CREATED);
-    let (status, body) = h.create(request("docs", "small")).await;
+    let (status, body) = h.create(request("docs", "small", "other")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(h.vector_tables().await, 1, "the duplicate created no table");
+    let (status, body) = h.create(request("again", "small", "docs")).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "one table per knowledge base: {body}"
+    );
 
-    let (status, body) = h.create(request("other", "overloaded")).await;
+    let (status, body) = h.create(request("other", "overloaded", "other")).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert!(
         body["message"].as_str().expect("message").contains("503"),
@@ -383,98 +406,4 @@ async fn the_server_refuses_an_unmigrated_app_database() {
     .expect("insert");
     let err = h.db.check_migrations().await.unwrap_err();
     assert!(err.to_string().contains("newer version"), "{err}");
-}
-
-/// A store whose `ensure_index` fails after the table may have been made,
-/// as when a commit goes through but its reply is lost.
-struct FailingStore {
-    capabilities: VectorStoreCapabilities,
-    drop_fails: bool,
-    dropped: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl VectorStore for FailingStore {
-    fn capabilities(&self) -> &VectorStoreCapabilities {
-        &self.capabilities
-    }
-    async fn ensure_index(&self, _: &IndexSpec) -> okb_core::Result<()> {
-        Err(okb_core::Error::Storage {
-            message: "connection reset".into(),
-            retryable: true,
-        })
-    }
-    async fn drop_index(&self, index: &IndexRef) -> okb_core::Result<()> {
-        self.dropped
-            .lock()
-            .expect("lock")
-            .push(index.index_name.clone());
-        if self.drop_fails {
-            Err(okb_core::Error::Storage {
-                message: "still down".into(),
-                retryable: true,
-            })
-        } else {
-            Ok(())
-        }
-    }
-    async fn upsert(&self, _: &IndexRef, _: &[ChunkRecord]) -> okb_core::Result<()> {
-        unreachable!()
-    }
-    async fn delete(&self, _: &IndexRef, _: &DeleteSelector) -> okb_core::Result<u64> {
-        unreachable!()
-    }
-    async fn query(&self, _: &IndexRef, _: &VectorQuery) -> okb_core::Result<Vec<ScoredChunk>> {
-        unreachable!()
-    }
-    async fn document_versions(
-        &self,
-        _: &IndexRef,
-        _: DataSourceId,
-    ) -> okb_core::Result<Vec<StoredDocumentVersion>> {
-        unreachable!()
-    }
-}
-
-#[tokio::test]
-async fn a_failed_table_creation_is_undone() {
-    let h = harness(true).await;
-    for drop_fails in [false, true] {
-        let store = Arc::new(FailingStore {
-            capabilities: okb_vector_pgvector::capabilities(),
-            drop_fails,
-            dropped: Mutex::new(Vec::new()),
-        });
-        let mut state = h.state.clone();
-        let stores: VectorStores = [("main".to_owned(), store.clone() as Arc<dyn VectorStore>)]
-            .into_iter()
-            .collect();
-        state.vector_stores = Arc::new(stores);
-        let app = router(state);
-
-        let res = app
-            .oneshot(
-                Request::post("/v1/knowledge-bases")
-                    .header("content-type", "application/json")
-                    .body(Body::from(request("docs", "small").to_string()))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            store.dropped.lock().expect("lock").len(),
-            1,
-            "the table is dropped"
-        );
-
-        let kbs = h.db.list_knowledge_bases().await.expect("list");
-        if drop_fails {
-            // The table may still exist, so the record stays to track it.
-            assert_eq!(kbs.len(), 1);
-            assert_eq!(kbs[0].status, KnowledgeBaseStatus::Failed);
-        } else {
-            assert!(kbs.is_empty(), "{kbs:?}");
-        }
-    }
 }

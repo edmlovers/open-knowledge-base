@@ -102,7 +102,10 @@ const storeName = computed(() => {
       <NDescriptions label-placement="top" :column="2">
         <NDescriptionsItem label="Vector store">{{ storeName }}</NDescriptionsItem>
         <NDescriptionsItem label="Table">
-          <NText code>{{ storage?.indexName }}</NText>
+          <NText code>{{ storage?.tableName }}</NText>
+        </NDescriptionsItem>
+        <NDescriptionsItem label="Primary key">
+          <NText code>{{ storage?.fieldMapping.primaryKeyField }}</NText>
         </NDescriptionsItem>
         <NDescriptionsItem label="Vector field">
           <NText code>{{ storage?.fieldMapping.vectorField }}</NText>

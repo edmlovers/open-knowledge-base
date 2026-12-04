@@ -16,3 +16,29 @@ export function suggestedName(): string {
   const suffix = Math.random().toString(36).slice(2, 7)
   return `knowledge-base-${suffix}`
 }
+
+// Same rules as the server: plain lowercase Postgres identifiers, and a
+// table may be qualified with its schema.
+const IDENTIFIER = '[a-z_][a-z0-9_]{0,62}'
+const TABLE_PATTERN = new RegExp(`^${IDENTIFIER}(\\.${IDENTIFIER})?$`)
+const COLUMN_PATTERN = new RegExp(`^${IDENTIFIER}$`)
+
+export function tableNameError(table: string): string | undefined {
+  if (table.length === 0) return 'Enter the name of the table you created'
+  if (!TABLE_PATTERN.test(table)) {
+    return 'Use lowercase letters, digits and _, as table or schema.table'
+  }
+  return undefined
+}
+
+export function columnError(column: string): string | undefined {
+  if (!COLUMN_PATTERN.test(column)) return 'Use lowercase letters, digits and _'
+  return undefined
+}
+
+export const DEFAULT_FIELD_MAPPING = {
+  primaryKeyField: 'id',
+  vectorField: 'embedding',
+  textField: 'text',
+  metadataField: 'metadata',
+} as const

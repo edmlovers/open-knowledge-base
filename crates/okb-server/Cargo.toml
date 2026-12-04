@@ -22,7 +22,6 @@ utoipa-axum.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 sqlx.workspace = true
 testcontainers.workspace = true
 tower.workspace = true

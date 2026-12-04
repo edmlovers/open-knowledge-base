@@ -3,18 +3,23 @@
 //! The request is shaped after Bedrock's `CreateKnowledgeBase`, with catalog
 //! ids in place of ARNs and no IAM (ADR 0001). The embedding model and the
 //! storage are fixed at creation; nothing here changes them afterwards.
+//!
+//! As with Bedrock's own vector stores, the user creates the table first
+//! (`okb vector-table sql` prints the recommended schema) and names it here.
+//! Creation checks everything, then writes the record once: nothing is
+//! created in the vector store, so there is nothing to undo.
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use okb_core::embedding::InputType;
 use okb_core::ids::KnowledgeBaseId;
 use okb_core::model::{
     self, EmbeddingSnapshot, FieldMapping as CoreFieldMapping, KnowledgeBaseStatus as CoreStatus,
 };
-use okb_core::vector::{IndexRef, IndexSpec, SearchType as CoreSearchType, VectorStore};
+use okb_core::vector::{IndexRef, IndexSpec, SearchType as CoreSearchType};
 use okb_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -28,7 +33,7 @@ use crate::error::{ApiError, ErrorBody};
 pub const TAG: &str = "knowledge-bases";
 
 /// Embedded once at creation to confirm the model returns vectors of the
-/// declared size before the vector table is created.
+/// declared size.
 const DIMENSION_PROBE: &str = "okb dimension check";
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -74,6 +79,15 @@ pub struct CreateVectorKnowledgeBaseConfiguration {
 pub struct CreateStorageConfiguration {
     /// An id from `GET /v1/vector-stores`.
     pub vector_store_id: String,
+    /// A table you created in that store, as `table` or `schema.table`.
+    /// It must have the mapped columns, okb's bookkeeping columns and a
+    /// vector index; `okb vector-table sql` prints a matching schema.
+    /// One table per knowledge base.
+    pub table_name: String,
+    /// Which columns hold what. Each field defaults to the column name in
+    /// the schema `okb vector-table sql` prints.
+    #[serde(default)]
+    pub field_mapping: FieldMapping,
 }
 
 // ----------------------------------------------------------------- response --
@@ -113,16 +127,50 @@ pub struct VectorKnowledgeBaseConfiguration {
 pub struct StorageConfiguration {
     pub vector_store_id: String,
     /// The knowledge base's table in the vector store.
-    pub index_name: String,
+    pub table_name: String,
     pub field_mapping: FieldMapping,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+/// The table's columns for okb's fields, as in Bedrock's RDS field mapping.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct FieldMapping {
+    /// Primary key, holding the chunk id (`text` or `uuid`). Default `id`.
+    pub primary_key_field: String,
+    /// `vector(n)` with the model's dimensions. Default `embedding`.
     pub vector_field: String,
+    /// `text`, the chunk text. Default `text`.
     pub text_field: String,
+    /// `jsonb`, the chunk metadata that filters run on. Default `metadata`.
     pub metadata_field: String,
+}
+
+impl Default for FieldMapping {
+    fn default() -> Self {
+        CoreFieldMapping::default().into()
+    }
+}
+
+impl From<CoreFieldMapping> for FieldMapping {
+    fn from(f: CoreFieldMapping) -> Self {
+        Self {
+            primary_key_field: f.primary_key_field,
+            vector_field: f.vector_field,
+            text_field: f.text_field,
+            metadata_field: f.metadata_field,
+        }
+    }
+}
+
+impl From<FieldMapping> for CoreFieldMapping {
+    fn from(f: FieldMapping) -> Self {
+        Self {
+            primary_key_field: f.primary_key_field,
+            vector_field: f.vector_field,
+            text_field: f.text_field,
+            metadata_field: f.metadata_field,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -178,7 +226,6 @@ impl From<CoreStatus> for KnowledgeBaseStatus {
 
 impl From<model::KnowledgeBase> for KnowledgeBase {
     fn from(kb: model::KnowledgeBase) -> Self {
-        let f = kb.storage.field_mapping;
         Self {
             knowledge_base_id: kb.id.0,
             name: kb.name,
@@ -191,12 +238,8 @@ impl From<model::KnowledgeBase> for KnowledgeBase {
             },
             storage_configuration: StorageConfiguration {
                 vector_store_id: kb.storage.vector_store_id,
-                index_name: kb.storage.index_name,
-                field_mapping: FieldMapping {
-                    vector_field: f.vector_field,
-                    text_field: f.text_field,
-                    metadata_field: f.metadata_field,
-                },
+                table_name: kb.storage.index_name,
+                field_mapping: kb.storage.field_mapping.into(),
             },
             default_search_type: kb.default_search_type.into(),
             status: kb.status.into(),
@@ -210,8 +253,8 @@ impl From<model::KnowledgeBase> for KnowledgeBase {
 
 /// Creates a knowledge base.
 ///
-/// Checks that the embedding model returns vectors of the declared size,
-/// then creates the knowledge base's table in the vector store.
+/// Checks that the embedding model returns vectors of the declared size and
+/// that the table exists and fits the model and field mapping.
 #[utoipa::path(
     post,
     path = "/knowledge-bases",
@@ -220,8 +263,8 @@ impl From<model::KnowledgeBase> for KnowledgeBase {
     request_body = CreateKnowledgeBaseRequest,
     responses(
         (status = CREATED, description = "The knowledge base is ready", body = KnowledgeBase),
-        (status = BAD_REQUEST, description = "Invalid request, or the model returned vectors of another size", body = ErrorBody),
-        (status = CONFLICT, description = "The name is taken", body = ErrorBody),
+        (status = BAD_REQUEST, description = "Invalid request, the table is missing or does not fit, or the model returned vectors of another size", body = ErrorBody),
+        (status = CONFLICT, description = "The name or the table is taken", body = ErrorBody),
         (status = BAD_GATEWAY, description = "The embedding provider failed", body = ErrorBody),
     )
 )]
@@ -230,12 +273,7 @@ async fn create_knowledge_base(
     request: Result<Json<CreateKnowledgeBaseRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<KnowledgeBase>), ApiError> {
     let Json(request) = request?;
-    // Creation writes to two databases. Run it in its own task so a client
-    // that disconnects part-way cannot cancel it between the steps and leave
-    // a half-made knowledge base behind.
-    let kb = tokio::spawn(async move { create(&state, request).await })
-        .await
-        .map_err(|e| Error::Internal(format!("knowledge base creation task failed: {e}")))??;
+    let kb = create(&state, request).await?;
     Ok((StatusCode::CREATED, Json(kb.into())))
 }
 
@@ -331,10 +369,28 @@ async fn create(
         )));
     }
 
+    let storage = model::StorageConfiguration {
+        vector_store_id: store_id,
+        index_name: request.storage_configuration.table_name,
+        field_mapping: request.storage_configuration.field_mapping.into(),
+    };
+    let id = KnowledgeBaseId::new();
+    store
+        .check_index(&IndexSpec {
+            index: IndexRef {
+                knowledge_base_id: id,
+                index_name: storage.index_name.clone(),
+                field_mapping: storage.field_mapping.clone(),
+            },
+            dimensions: entry.dimensions,
+        })
+        .await?;
     check_dimensions(embedder.as_ref(), &model_id, entry.dimensions).await?;
 
-    let id = KnowledgeBaseId::new();
-    let now = Utc::now();
+    // Everything is checked; this is the only write, so a request cancelled
+    // at any point leaves either nothing or a complete knowledge base.
+    // Postgres keeps microseconds; match it so the response equals a later GET.
+    let now = Utc::now().trunc_subsecs(6);
     let kb = model::KnowledgeBase {
         id,
         name,
@@ -344,61 +400,15 @@ async fn create(
             model: entry.model.clone(),
             dimensions: entry.dimensions,
         },
-        storage: model::StorageConfiguration {
-            vector_store_id: store_id,
-            index_name: model::KnowledgeBase::managed_index_name(id),
-            field_mapping: CoreFieldMapping::default(),
-            managed: true,
-        },
+        storage,
         default_search_type: search_type,
-        status: CoreStatus::Creating,
+        status: CoreStatus::Active,
         created_at: now,
         updated_at: now,
     };
-
-    // Record first so the name is reserved, then create the table. If that
-    // fails, undo both: nothing half-made stays behind.
     state.db.insert_knowledge_base(&kb).await?;
-    let spec = IndexSpec {
-        index: IndexRef {
-            knowledge_base_id: id,
-            index_name: kb.storage.index_name.clone(),
-            field_mapping: kb.storage.field_mapping.clone(),
-        },
-        dimensions: kb.embedding.dimensions,
-    };
-    if let Err(e) = store.ensure_index(&spec).await {
-        undo_create(state, store.as_ref(), &spec.index).await;
-        return Err(e);
-    }
-    let kb = state
-        .db
-        .set_knowledge_base_status(id, CoreStatus::Active)
-        .await?;
-    tracing::info!(%id, name = kb.name, "knowledge base created");
+    tracing::info!(%id, name = kb.name, table = kb.storage.index_name, "knowledge base created");
     Ok(kb)
-}
-
-/// The table may exist even though `ensure_index` failed (the commit went
-/// through but its reply was lost), so drop it before removing the record.
-/// If it cannot be dropped, keep the record as `FAILED` so the table is not
-/// orphaned: deleting the knowledge base later cleans up both.
-async fn undo_create(state: &AppState, store: &dyn VectorStore, index: &IndexRef) {
-    let id = index.knowledge_base_id;
-    let outcome = match store.drop_index(index).await {
-        Ok(()) => state.db.delete_knowledge_base_record(id).await,
-        Err(e) => {
-            tracing::error!(%id, error = %e, "cannot drop the table of a knowledge base that failed to create");
-            state
-                .db
-                .set_knowledge_base_status(id, CoreStatus::Failed)
-                .await
-                .map(drop)
-        }
-    };
-    if let Err(e) = outcome {
-        tracing::error!(%id, error = %e, "cannot clean up a knowledge base that failed to create");
-    }
 }
 
 async fn check_dimensions(

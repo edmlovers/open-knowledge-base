@@ -127,10 +127,11 @@ pub struct StoredDocumentVersion {
 pub trait VectorStore: Send + Sync {
     fn capabilities(&self) -> &VectorStoreCapabilities;
 
-    /// Creates the index if it does not exist; validates it if it does.
-    async fn ensure_index(&self, spec: &IndexSpec) -> Result<()>;
-
-    async fn drop_index(&self, index: &IndexRef) -> Result<()>;
+    /// Checks that the user-created index exists and fits the spec (vector
+    /// size, mapped fields, the columns okb needs, a vector index). okb never
+    /// creates or drops indexes itself: users create them beforehand, as with
+    /// Bedrock's own vector stores.
+    async fn check_index(&self, spec: &IndexSpec) -> Result<()>;
 
     /// Inserts or replaces chunks by id. Must be idempotent.
     async fn upsert(&self, index: &IndexRef, chunks: &[ChunkRecord]) -> Result<()>;

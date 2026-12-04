@@ -9,9 +9,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use okb_core::ids::KnowledgeBaseId;
-use okb_core::model::{
-    EmbeddingSnapshot, FieldMapping, KnowledgeBase, KnowledgeBaseStatus, StorageConfiguration,
-};
+use okb_core::model::{EmbeddingSnapshot, FieldMapping, KnowledgeBase, StorageConfiguration};
 use okb_core::{Error, Result};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
@@ -127,8 +125,9 @@ impl AppDb {
             "INSERT INTO knowledge_bases (
                 id, name, description,
                 embedding_model_id, embedding_model, embedding_dimensions,
-                vector_store_id, index_name, vector_field, text_field, metadata_field,
-                managed_index, default_search_type, status, created_at, updated_at
+                vector_store_id, index_name,
+                primary_key_field, vector_field, text_field, metadata_field,
+                default_search_type, status, created_at, updated_at
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(kb.id.0)
@@ -139,10 +138,10 @@ impl AppDb {
         .bind(dimensions_to_db(kb.embedding.dimensions)?)
         .bind(&kb.storage.vector_store_id)
         .bind(&kb.storage.index_name)
+        .bind(&kb.storage.field_mapping.primary_key_field)
         .bind(&kb.storage.field_mapping.vector_field)
         .bind(&kb.storage.field_mapping.text_field)
         .bind(&kb.storage.field_mapping.metadata_field)
-        .bind(kb.storage.managed)
         .bind(kb.default_search_type.as_str())
         .bind(kb.status.as_str())
         .bind(kb.created_at)
@@ -158,44 +157,13 @@ impl AppDb {
                     ))
                 } else {
                     Error::Conflict(format!(
-                        "index {:?} is already used by another knowledge base",
+                        "table {:?} is already used by another knowledge base",
                         kb.storage.index_name
                     ))
                 }
             }
             e => storage_error(e),
         })?;
-        Ok(())
-    }
-
-    /// Returns the updated knowledge base.
-    pub async fn set_knowledge_base_status(
-        &self,
-        id: KnowledgeBaseId,
-        status: KnowledgeBaseStatus,
-    ) -> Result<KnowledgeBase> {
-        let row = sqlx::query(
-            "UPDATE knowledge_bases SET status = $2, updated_at = $3
-             WHERE id = $1 RETURNING *",
-        )
-        .bind(id.0)
-        .bind(status.as_str())
-        // The app's clock, like `created_at`, so the two stay comparable.
-        .bind(Utc::now())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(storage_error)?
-        .ok_or_else(|| Error::NotFound(format!("knowledge base {id}")))?;
-        knowledge_base_from_row(&row)
-    }
-
-    /// Removes the record only. Used to undo a creation that failed part-way.
-    pub async fn delete_knowledge_base_record(&self, id: KnowledgeBaseId) -> Result<()> {
-        sqlx::query("DELETE FROM knowledge_bases WHERE id = $1")
-            .bind(id.0)
-            .execute(&self.pool)
-            .await
-            .map_err(storage_error)?;
         Ok(())
     }
 
@@ -241,11 +209,11 @@ fn knowledge_base_from_row(row: &PgRow) -> Result<KnowledgeBase> {
             vector_store_id: row.try_get("vector_store_id").map_err(get)?,
             index_name: row.try_get("index_name").map_err(get)?,
             field_mapping: FieldMapping {
+                primary_key_field: row.try_get("primary_key_field").map_err(get)?,
                 vector_field: row.try_get("vector_field").map_err(get)?,
                 text_field: row.try_get("text_field").map_err(get)?,
                 metadata_field: row.try_get("metadata_field").map_err(get)?,
             },
-            managed: row.try_get("managed_index").map_err(get)?,
         },
         default_search_type: search_type
             .parse()
