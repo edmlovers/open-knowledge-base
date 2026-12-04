@@ -4,15 +4,20 @@
 //! - `/healthz`: the process is alive
 //! - `/v1/...`: control plane (knowledge bases, data sources, ingestion jobs,
 //!   catalog), described by OpenAPI
+//! - `/v1/openapi.json`: the OpenAPI document of the control plane
 //! - Bedrock Agent Runtime data plane (`Retrieve`, document ingestion)
 //! - `/`: the embedded UI
 
+pub mod catalog;
+
 use std::sync::Arc;
 
-use axum::Router;
 use axum::routing::get;
+use axum::{Json, Router};
 use okb_core::config::AppConfig;
 use tokio::net::TcpListener;
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
 
 /// Shared state for handlers.
 #[derive(Clone)]
@@ -20,8 +25,28 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
 }
 
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "okb control plane", description = "Manage knowledge bases and read the model catalog."),
+    tags((name = catalog::TAG, description = "Options declared by the admin in the config file"))
+)]
+struct ApiDoc;
+
+/// The control plane routes under `/v1` and their OpenAPI document.
+fn control_plane() -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .nest("/v1", catalog::router())
+        .split_for_parts()
+}
+
+/// The OpenAPI document of the control plane, generated from the handlers.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    control_plane().1
+}
+
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let (api, doc) = control_plane();
+    api.route("/v1/openapi.json", get(move || async move { Json(doc) }))
         .route("/healthz", get(healthz))
         .with_state(state)
 }

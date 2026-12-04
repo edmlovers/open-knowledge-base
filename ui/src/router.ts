@@ -10,6 +10,11 @@ export const router = createRouter({
       component: () => import('./pages/KnowledgeBasesPage.vue'),
     },
     {
+      path: '/knowledge-bases/new',
+      name: 'create-knowledge-base',
+      component: () => import('./pages/CreateKnowledgeBasePage.vue'),
+    },
+    {
       path: '/playground',
       name: 'playground',
       component: () => import('./pages/PlaygroundPage.vue'),

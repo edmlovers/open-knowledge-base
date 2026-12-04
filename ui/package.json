@@ -4,10 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "dev": "pnpm gen:api && vite",
+    "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "build": "pnpm gen:api && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "pnpm gen:api && vue-tsc --noEmit"
   },
   "dependencies": {
     "@tanstack/vue-query": "^5.108.4",

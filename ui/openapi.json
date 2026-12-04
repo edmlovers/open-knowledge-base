@@ -1,0 +1,201 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "okb control plane",
+    "description": "Manage knowledge bases and read the model catalog.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/v1/embedding-models": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lists the embedding models a knowledge base can use.",
+        "operationId": "listEmbeddingModels",
+        "responses": {
+          "200": {
+            "description": "The declared embedding models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingModelList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rerank-models": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lists the rerank models a retrieval can use.",
+        "operationId": "listRerankModels",
+        "responses": {
+          "200": {
+            "description": "The declared rerank models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RerankModelList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/vector-stores": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lists the vector stores a knowledge base can live in.",
+        "operationId": "listVectorStores",
+        "responses": {
+          "200": {
+            "description": "The declared vector stores",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreList"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "EmbeddingModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "dimensions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "dimensions": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "EmbeddingModelList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmbeddingModel"
+            }
+          }
+        }
+      },
+      "RerankModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "RerankModelList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RerankModel"
+            }
+          }
+        }
+      },
+      "VectorStore": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "kind",
+          "capabilities"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of store, such as `pgvector`."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/VectorStoreCapabilities"
+          }
+        }
+      },
+      "VectorStoreCapabilities": {
+        "type": "object",
+        "required": [
+          "hybridSearch"
+        ],
+        "properties": {
+          "hybridSearch": {
+            "type": "boolean",
+            "description": "Whether the store can serve `HYBRID` searches."
+          }
+        }
+      },
+      "VectorStoreList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStore"
+            }
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "catalog",
+      "description": "Options declared by the admin in the config file"
+    }
+  ]
+}
