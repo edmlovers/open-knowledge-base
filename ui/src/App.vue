@@ -20,7 +20,10 @@ const menu: MenuOption[] = [
   { key: 'playground', label: link('/playground', 'Retrieve playground') },
 ]
 
-const active = computed(() => String(route.name ?? ''))
+// Sub-pages keep their section highlighted in the menu.
+const active = computed(() =>
+  route.path.startsWith('/knowledge-bases') ? 'knowledge-bases' : String(route.name ?? ''),
+)
 </script>
 
 <template>

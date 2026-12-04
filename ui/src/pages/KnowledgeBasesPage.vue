@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { NEmpty, NH2 } from 'naive-ui'
+import { RouterLink } from 'vue-router'
+import { NButton, NEmpty, NH2, NSpace } from 'naive-ui'
 </script>
 
 <template>
-  <NH2>Knowledge bases</NH2>
-  <!-- Filled in once the control plane API exists. -->
+  <NSpace justify="space-between" align="center">
+    <NH2>Knowledge bases</NH2>
+    <RouterLink :to="{ name: 'create-knowledge-base' }" custom v-slot="{ navigate }">
+      <NButton type="primary" @click="navigate">Create knowledge base</NButton>
+    </RouterLink>
+  </NSpace>
   <NEmpty description="No knowledge bases yet" />
 </template>
