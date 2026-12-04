@@ -37,12 +37,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         match args.command:
             case "check-config":
                 server.check(config)
+                stored = server.check_app_db(config, env)
                 print(
                     f"{args.config}: ok ({len(config.embedding_models)} embedding models, "
                     f"{len(config.rerank_models)} rerank models, "
                     f"{len(config.vector_stores)} vector stores)"
                 )
-                print(f"app database: {server.check_app_db(config, env)}")
+                print(f"app database: {stored}")
             case "migrate":
                 applied = server.migrate(config, env)
                 print(f"app database: {applied} migration(s) applied, schema is up to date")

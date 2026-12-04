@@ -155,7 +155,7 @@ A table needs the four mapped columns (primary key, `vector(n)` sized to the mod
 
 ### Immutable model entries
 
-An embedding model entry used by a knowledge base is **immutable**. Changing its `model` or `dimensions`, or removing it, would make the stored vectors meaningless, so the server refuses to start and names each changed entry and the knowledge bases using it. Other fields (display name, provider, prefixes) can change freely. `okb check-config` runs the same check when it can reach the app database, so you can test an edit before restarting. To move to a new model, add an entry with a new id and create a new knowledge base.
+An embedding model entry used by a knowledge base is **immutable**. Changing its `model` or `dimensions`, or removing it, would make the stored vectors meaningless, so the server refuses to start and names each changed entry and the knowledge bases using it. Other fields do not block startup, but some still change the vectors: a new `query_prefix` or `document_prefix`, or turning off `request_dimensions`, makes new embeddings differ from the stored ones, so avoid those edits on an entry in use too. `okb check-config` runs the same check when it can reach the app database, so you can test an edit before restarting. To move to a new model, add an entry with a new id and create a new knowledge base.
 
 ## Bedrock compatibility
 

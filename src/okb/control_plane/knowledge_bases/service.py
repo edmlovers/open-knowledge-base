@@ -160,7 +160,8 @@ def check_embedding_models(config: AppConfig, kbs: Iterable[KnowledgeBase]) -> N
     its `model` or `dimensions`, or is gone: the stored vectors would no longer
     match what queries and new documents are embedded with.
 
-    Every other field (display name, provider, prefixes, ...) may change.
+    Other fields do not block startup, as the snapshot does not hold them. The
+    prefixes and `request_dimensions` still change the vectors; see the README.
     """
     users: defaultdict[EmbeddingSnapshot, list[KnowledgeBase]] = defaultdict(list)
     for kb in kbs:

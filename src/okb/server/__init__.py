@@ -179,7 +179,12 @@ def check_app_db(config: AppConfig, env: Mapping[str, str]) -> str:
     Returns a line saying what was checked, or why not."""
 
     async def run(url: str) -> str:
-        async with _app_db(url) as db:
+        async with AsyncExitStack() as stack:
+            try:
+                db = await stack.enter_async_context(_app_db(url))
+            except StorageError as e:
+                reason = e.message.removeprefix("app database: ")
+                return f"not checked: cannot reach it: {reason}"
             try:
                 await db.check_migrations()
             except ConfigError as e:
@@ -192,10 +197,7 @@ def check_app_db(config: AppConfig, env: Mapping[str, str]) -> str:
         url = app_db_url(config, env)
     except ConfigError as e:
         return f"not checked: {e.message}"
-    try:
-        return asyncio.run(run(url))
-    except StorageError as e:
-        return f"not checked: cannot reach it: {e.message}"
+    return asyncio.run(run(url))
 
 
 async def _check_app_db(config: AppConfig, url: str) -> None:

@@ -28,7 +28,9 @@ def test_check_config_skips_an_unreachable_app_database(
 ) -> None:
     monkeypatch.setenv("APP_DATABASE_URL", "postgresql://okb@127.0.0.1:1/x")
     assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 0
-    assert "app database: not checked: cannot reach it: " in capsys.readouterr().out
+    assert (
+        "app database: not checked: cannot reach it: pool initialization" in capsys.readouterr().out
+    )
 
 
 def test_check_config_skips_an_unmigrated_app_database(

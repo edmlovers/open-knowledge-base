@@ -214,7 +214,7 @@ async def test_a_missing_knowledge_base_is_not_found(service: KnowledgeBaseServi
 
 
 def config_with(**entry: Any) -> AppConfig:
-    """`CONFIG` with the `small` entry changed, or removed when `entry` is `None`."""
+    """`CONFIG` with the `small` entry changed, or removed with `removed=True`."""
     base = {"id": "small", "provider": "p", "model": "m-small", "dimensions": 8}
     providers = {
         "p": {"kind": "openai_compatible", "base_url": "http://p"},
