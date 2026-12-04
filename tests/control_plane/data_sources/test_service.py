@@ -1,0 +1,326 @@
+"""The rules, with every port faked: no database, no network."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from okb.control_plane.data_sources.service import DataSourceService, DataSourceSettings
+from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
+from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id, new_knowledge_base_id
+from okb.core.model import (
+    DataDeletionPolicy,
+    DataSource,
+    DataSourceConfiguration,
+    DataSourceStatus,
+    EmbeddingSnapshot,
+    KnowledgeBase,
+    KnowledgeBaseStatus,
+    StorageConfiguration,
+    VectorIngestionConfiguration,
+)
+
+NOON = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def knowledge_base(status: KnowledgeBaseStatus = KnowledgeBaseStatus.ACTIVE) -> KnowledgeBase:
+    return KnowledgeBase(
+        id=new_knowledge_base_id(),
+        name="kb",
+        embedding=EmbeddingSnapshot(model_id="m", model="m", dimensions=8),
+        storage=StorageConfiguration(vector_store_id="main", index_name="public.docs"),
+        status=status,
+        created_at=NOON,
+        updated_at=NOON,
+    )
+
+
+class KnowledgeBases:
+    def __init__(self, *kbs: KnowledgeBase) -> None:
+        self.items = list(kbs)
+
+    async def insert(self, kb: KnowledgeBase) -> None:
+        raise NotImplementedError
+
+    async def list(self) -> list[KnowledgeBase]:
+        raise NotImplementedError
+
+    async def get(self, kb_id: KnowledgeBaseId) -> KnowledgeBase | None:
+        return next((k for k in self.items if k.id == kb_id), None)
+
+
+class Repository:
+    def __init__(self) -> None:
+        self.items: dict[DataSourceId, DataSource] = {}
+
+    def _check_name(self, ds: DataSource) -> None:
+        if any(
+            d.knowledge_base_id == ds.knowledge_base_id and d.name == ds.name and d.id != ds.id
+            for d in self.items.values()
+        ):
+            raise ConflictError("name taken")
+
+    async def insert(self, ds: DataSource) -> None:
+        self._check_name(ds)
+        self.items[ds.id] = ds
+
+    async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
+        return [d for d in self.items.values() if d.knowledge_base_id == kb_id]
+
+    async def get(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource | None:
+        ds = self.items.get(ds_id)
+        return ds if ds is not None and ds.knowledge_base_id == kb_id else None
+
+    async def update(self, ds: DataSource) -> bool:
+        if ds.id not in self.items:
+            return False
+        self._check_name(ds)
+        self.items[ds.id] = ds
+        return True
+
+    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:
+        if await self.get(kb_id, ds_id) is None:
+            return False
+        del self.items[ds_id]
+        return True
+
+
+class Access:
+    """Accepts any bucket but `forbidden`; records what it checked."""
+
+    def __init__(self) -> None:
+        self.checked: list[str] = []
+
+    async def check(self, configuration: DataSourceConfiguration) -> None:
+        bucket = configuration.s3_configuration.bucket_name
+        self.checked.append(bucket)
+        if bucket == "forbidden":
+            raise InvalidInputError("may not list it")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOON
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+KB = knowledge_base()
+DELETING_KB = knowledge_base(KnowledgeBaseStatus.DELETING)
+
+
+@pytest.fixture
+def repository() -> Repository:
+    return Repository()
+
+
+@pytest.fixture
+def access() -> Access:
+    return Access()
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def service(repository: Repository, access: Access, clock: Clock) -> DataSourceService:
+    return DataSourceService(
+        knowledge_bases=KnowledgeBases(KB, DELETING_KB),
+        repository=repository,
+        source_access=access,
+        clock=clock,
+    )
+
+
+def settings(bucket: str = "docs", **change: Any) -> DataSourceSettings:
+    return DataSourceSettings.model_validate(
+        {
+            "name": "s3-docs",
+            "configuration": DataSourceConfiguration.model_validate(
+                {"s3Configuration": {"bucketName": bucket}}
+            ),
+        }
+        | change
+    )
+
+
+async def test_creates_an_available_data_source_with_bedrock_defaults(
+    service: DataSourceService, repository: Repository, access: Access
+) -> None:
+    ds = await service.create(KB.id, settings())
+    assert ds.status is DataSourceStatus.AVAILABLE
+    assert ds.knowledge_base_id == KB.id
+    assert ds.data_deletion_policy is DataDeletionPolicy.DELETE
+    assert ds.vector_ingestion.model_dump(mode="json", by_alias=True) == {
+        "chunkingConfiguration": {
+            "chunkingStrategy": "FIXED_SIZE",
+            "fixedSizeChunkingConfiguration": {"maxTokens": 300, "overlapPercentage": 20},
+        },
+        "parsingConfiguration": {"parsingStrategy": "NATIVE"},
+    }
+    assert (ds.created_at, ds.updated_at) == (NOON, NOON)
+    assert access.checked == ["docs"]
+    assert list(repository.items.values()) == [ds]
+    assert await service.get(KB.id, ds.id) == ds
+    assert await service.list(KB.id) == [ds]
+
+
+async def test_an_unreachable_bucket_is_not_stored(
+    service: DataSourceService, repository: Repository
+) -> None:
+    with pytest.raises(InvalidInputError, match="may not list it"):
+        await service.create(KB.id, settings("forbidden"))
+    assert repository.items == {}
+
+
+@pytest.mark.parametrize("kb_id", [new_knowledge_base_id(), DELETING_KB.id])
+async def test_needs_an_active_knowledge_base(
+    service: DataSourceService, kb_id: KnowledgeBaseId
+) -> None:
+    error = NotFoundError if kb_id != DELETING_KB.id else InvalidInputError
+    with pytest.raises(error, match="knowledge base"):
+        await service.create(kb_id, settings())
+
+
+async def test_updates_replace_every_setting(
+    service: DataSourceService, access: Access, clock: Clock
+) -> None:
+    ds = await service.create(KB.id, settings(description="old"))
+    clock.now = NOON + timedelta(minutes=5)
+    none = VectorIngestionConfiguration.model_validate(
+        {"chunkingConfiguration": {"chunkingStrategy": "NONE"}}
+    )
+    updated = await service.update(
+        KB.id,
+        ds.id,
+        settings(
+            name="renamed",
+            vector_ingestion=none,
+            data_deletion_policy=DataDeletionPolicy.RETAIN,
+        ),
+    )
+    assert (updated.id, updated.created_at, updated.updated_at) == (
+        ds.id,
+        NOON,
+        clock.now,
+    )
+    assert (updated.name, updated.description) == ("renamed", None)
+    assert updated.vector_ingestion == none
+    assert updated.data_deletion_policy is DataDeletionPolicy.RETAIN
+    assert access.checked == ["docs"]  # the location did not change
+    assert await service.get(KB.id, ds.id) == updated
+
+
+async def test_a_changed_location_is_checked_again(
+    service: DataSourceService, access: Access
+) -> None:
+    ds = await service.create(KB.id, settings())
+    with pytest.raises(InvalidInputError):
+        await service.update(KB.id, ds.id, settings("forbidden"))
+    assert (await service.get(KB.id, ds.id)).configuration == ds.configuration
+    await service.update(KB.id, ds.id, settings("other"))
+    assert access.checked == ["docs", "forbidden", "other"]
+
+
+async def test_names_are_unique_within_a_knowledge_base(service: DataSourceService) -> None:
+    await service.create(KB.id, settings())
+    other = await service.create(KB.id, settings(name="other"))
+    with pytest.raises(ConflictError):
+        await service.create(KB.id, settings())
+    with pytest.raises(ConflictError):
+        await service.update(KB.id, other.id, settings())
+
+
+async def test_deletes(service: DataSourceService) -> None:
+    ds = await service.create(KB.id, settings())
+    await service.delete(KB.id, ds.id)
+    assert await service.list(KB.id) == []
+    with pytest.raises(NotFoundError):
+        await service.delete(KB.id, ds.id)
+
+
+async def test_a_data_source_belongs_to_its_knowledge_base(
+    service: DataSourceService, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+    other_kb = knowledge_base()
+    service._knowledge_bases.items.append(other_kb)  # type: ignore[attr-defined]
+    for call in (
+        service.get(other_kb.id, ds.id),
+        service.update(other_kb.id, ds.id, settings()),
+        service.delete(other_kb.id, ds.id),
+    ):
+        with pytest.raises(NotFoundError, match="data source"):
+            await call
+    with pytest.raises(NotFoundError, match="data source"):
+        await service.get(KB.id, new_data_source_id())
+    assert list(repository.items) == [ds.id]
+
+
+async def test_a_data_source_being_deleted_cannot_change(
+    service: DataSourceService, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+    repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETING})
+    with pytest.raises(InvalidInputError, match="being deleted"):
+        await service.update(KB.id, ds.id, settings())
+
+
+async def test_an_update_racing_a_delete_is_not_found(
+    service: DataSourceService, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+
+    async def gone(_ds: DataSource) -> bool:
+        return False
+
+    repository.update = gone  # type: ignore[method-assign,assignment]
+    with pytest.raises(NotFoundError):
+        await service.update(KB.id, ds.id, settings())
+
+
+@pytest.mark.parametrize(
+    "s3",
+    [
+        {"bucketName": ""},
+        {"bucketName": "Upper_Case"},
+        {"bucketName": "docs", "inclusionPrefixes": [""]},
+        {"bucketName": "docs", "inclusionPrefixes": ["a/", "a/"]},
+        {"bucketName": "docs", "endpointUrl": "s3.local:9000"},
+        {"bucketName": "docs", "endpointUrl": "http://user:pw@s3.local:9000"},
+        {"bucketName": "docs", "region": "US East"},
+        {"bucket": "docs"},
+    ],
+)
+def test_an_invalid_location_cannot_be_built(s3: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        DataSourceConfiguration.model_validate({"s3Configuration": s3})
+
+
+@pytest.mark.parametrize(
+    "chunking",
+    [
+        {"chunkingStrategy": "FIXED_SIZE", "fixedSizeChunkingConfiguration": {"maxTokens": 0}},
+        {
+            "chunkingStrategy": "FIXED_SIZE",
+            "fixedSizeChunkingConfiguration": {"overlapPercentage": 100},
+        },
+        {"chunkingStrategy": "SEMANTIC"},
+    ],
+)
+def test_an_invalid_chunking_configuration_cannot_be_built(chunking: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        VectorIngestionConfiguration.model_validate({"chunkingConfiguration": chunking})
+
+
+def test_blank_optional_fields_are_left_out() -> None:
+    configuration = DataSourceConfiguration.model_validate(
+        {"s3Configuration": {"bucketName": "docs", "endpointUrl": " ", "region": ""}}
+    )
+    s3 = configuration.s3_configuration
+    assert (s3.endpoint_url, s3.region) == (None, None)
+    assert settings(description="  ").description is None

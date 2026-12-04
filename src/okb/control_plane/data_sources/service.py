@@ -1,0 +1,137 @@
+"""The data source use cases, written against ports only."""
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from okb.core.errors import InvalidInputError, NotFoundError
+from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
+from okb.core.model import (
+    DataDeletionPolicy,
+    DataSource,
+    DataSourceConfiguration,
+    DataSourceName,
+    DataSourceStatus,
+    Description,
+    KnowledgeBaseStatus,
+    VectorIngestionConfiguration,
+)
+from okb.core.repository import DataSourceRepository, KnowledgeBaseRepository
+from okb.core.source import SourceAccess
+
+log = logging.getLogger(__name__)
+
+
+class DataSourceSettings(BaseModel, frozen=True, extra="forbid"):
+    """Everything a user sets on a data source, on creation and on every update.
+    An invalid name, bucket or chunking configuration cannot be built."""
+
+    name: DataSourceName
+    configuration: DataSourceConfiguration
+    description: Description = None
+    vector_ingestion: VectorIngestionConfiguration = Field(
+        default_factory=VectorIngestionConfiguration
+    )
+    data_deletion_policy: DataDeletionPolicy = DataDeletionPolicy.DELETE
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class DataSourceService:
+    def __init__(
+        self,
+        *,
+        knowledge_bases: KnowledgeBaseRepository,
+        repository: DataSourceRepository,
+        source_access: SourceAccess,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        self._knowledge_bases = knowledge_bases
+        self._repository = repository
+        self._source_access = source_access
+        self._clock = clock
+
+    async def create(self, kb_id: KnowledgeBaseId, settings: DataSourceSettings) -> DataSource:
+        """Checks that the server can list the configured location, then stores
+        the data source, already `AVAILABLE`. Nothing is synced yet."""
+        await self._writable_knowledge_base(kb_id)
+        await self._source_access.check(settings.configuration)
+        now = self._clock()
+        ds = DataSource(
+            id=new_data_source_id(),
+            knowledge_base_id=kb_id,
+            status=DataSourceStatus.AVAILABLE,
+            created_at=now,
+            updated_at=now,
+            **_fields(settings),
+        )
+        await self._repository.insert(ds)
+        log.info("data source %s created in knowledge base %s: name=%s", ds.id, kb_id, ds.name)
+        return ds
+
+    async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
+        """Oldest first."""
+        await self._knowledge_base(kb_id)
+        return await self._repository.list(kb_id)
+
+    async def get(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource:
+        await self._knowledge_base(kb_id)
+        return await self._existing(kb_id, ds_id)
+
+    async def update(
+        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, settings: DataSourceSettings
+    ) -> DataSource:
+        """Replaces every setting. The new settings apply from the next sync; a
+        changed parsing or chunking configuration re-indexes every document then.
+
+        The location is checked again only when it changed.
+        """
+        await self._writable_knowledge_base(kb_id)
+        current = await self._existing(kb_id, ds_id)
+        if current.status is not DataSourceStatus.AVAILABLE:
+            raise InvalidInputError(f"data source {ds_id} is being deleted")
+        if settings.configuration != current.configuration:
+            await self._source_access.check(settings.configuration)
+        updated = current.model_copy(update={**_fields(settings), "updated_at": self._clock()})
+        if not await self._repository.update(updated):
+            raise NotFoundError(f"data source {ds_id}")
+        log.info("data source %s updated", ds_id)
+        return updated
+
+    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
+        """Removes the record only. The data source's chunks stay in the vector
+        store whatever its `dataDeletionPolicy`, until deletion honours it."""
+        await self._knowledge_base(kb_id)
+        if not await self._repository.delete(kb_id, ds_id):
+            raise NotFoundError(f"data source {ds_id}")
+        log.info("data source %s deleted from knowledge base %s", ds_id, kb_id)
+
+    async def _knowledge_base(self, kb_id: KnowledgeBaseId) -> KnowledgeBaseStatus:
+        kb = await self._knowledge_bases.get(kb_id)
+        if kb is None:
+            raise NotFoundError(f"knowledge base {kb_id}")
+        return kb.status
+
+    async def _writable_knowledge_base(self, kb_id: KnowledgeBaseId) -> None:
+        status = await self._knowledge_base(kb_id)
+        if status is not KnowledgeBaseStatus.ACTIVE:
+            raise InvalidInputError(
+                f"knowledge base {kb_id} is {status.value.lower()}; "
+                "data sources can change only while it is active"
+            )
+
+    async def _existing(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource:
+        ds = await self._repository.get(kb_id, ds_id)
+        if ds is None:
+            raise NotFoundError(f"data source {ds_id}")
+        return ds
+
+
+def _fields(settings: DataSourceSettings) -> dict[str, Any]:
+    """The settings as `DataSource` fields, which share their names."""
+    return dict(settings)

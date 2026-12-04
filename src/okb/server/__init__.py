@@ -26,11 +26,15 @@ from fastapi.responses import PlainTextResponse
 
 import okb
 from okb.adapters import providers
+from okb.adapters.sources.s3 import S3Access
 from okb.adapters.vector_stores import pgvector
 from okb.config import AppConfig
 from okb.control_plane.app_db import AppDb
 from okb.control_plane.catalog import http as catalog_http
 from okb.control_plane.catalog.service import CatalogService
+from okb.control_plane.data_sources import http as data_sources_http
+from okb.control_plane.data_sources.postgres import PgDataSources
+from okb.control_plane.data_sources.service import DataSourceService
 from okb.control_plane.knowledge_bases import http as knowledge_bases_http
 from okb.control_plane.knowledge_bases.postgres import PgKnowledgeBases
 from okb.control_plane.knowledge_bases.service import KnowledgeBaseService
@@ -75,13 +79,17 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
 
     app = FastAPI(
         title="okb control plane",
-        description="Manage knowledge bases and read the model catalog.",
+        description="Manage knowledge bases and their data sources, and read the model catalog.",
         version=okb.__version__,
         license_info={"name": "Apache-2.0", "identifier": "Apache-2.0"},
         openapi_tags=[
             {
                 "name": knowledge_bases_http.TAG,
                 "description": "Knowledge bases and where their chunks are stored",
+            },
+            {
+                "name": data_sources_http.TAG,
+                "description": "Where a knowledge base's documents come from",
             },
             {
                 "name": catalog_http.TAG,
@@ -96,13 +104,20 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
         separate_input_output_schemas=False,
     )
     app.state.catalog = CatalogService(config, VECTOR_STORE_CAPABILITIES)
+    knowledge_bases = PgKnowledgeBases(app_db.pool)
     app.state.knowledge_bases = KnowledgeBaseService(
         config=config,
         embedders=embedders,
         vector_stores=vector_stores,
-        repository=PgKnowledgeBases(app_db.pool),
+        repository=knowledge_bases,
+    )
+    app.state.data_sources = DataSourceService(
+        knowledge_bases=knowledge_bases,
+        repository=PgDataSources(app_db.pool),
+        source_access=S3Access.from_env(env),
     )
     app.include_router(knowledge_bases_http.router, prefix="/v1")
+    app.include_router(data_sources_http.router, prefix="/v1")
     app.include_router(catalog_http.router, prefix="/v1")
     errors.install(app)
 

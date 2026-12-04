@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from okb.core.model import DataSourceConfiguration
+
 
 @dataclass(frozen=True, slots=True)
 class SourceObject:
@@ -41,4 +43,13 @@ class DocumentSource(Protocol):
     async def fetch_metadata(self, uri: str) -> dict[str, Any] | None:
         """Reads the Bedrock-style sidecar (`<uri>.metadata.json`) and returns
         its `metadataAttributes`, if the sidecar exists."""
+        ...
+
+
+class SourceAccess(Protocol):
+    """Checks a data source's configuration against the real service."""
+
+    async def check(self, configuration: DataSourceConfiguration) -> None:
+        """Fails with `InvalidInputError`, saying why, unless the server can list
+        the configured location with its own credentials."""
         ...
