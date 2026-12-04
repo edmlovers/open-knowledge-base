@@ -37,7 +37,11 @@ from okb.control_plane.data_sources.postgres import PgDataSources
 from okb.control_plane.data_sources.service import DataSourceService
 from okb.control_plane.knowledge_bases import http as knowledge_bases_http
 from okb.control_plane.knowledge_bases.postgres import PgKnowledgeBases
-from okb.control_plane.knowledge_bases.service import KnowledgeBaseService
+from okb.control_plane.knowledge_bases.service import (
+    KnowledgeBaseService,
+    check_embedding_models,
+)
+from okb.core.errors import ConfigError, StorageError
 from okb.core.vector import VectorStoreCapabilities
 from okb.server import errors
 from okb.server.bootstrap import app_db_url, pgvector_store
@@ -67,11 +71,12 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     embedders = providers.embedding_models(config, env)
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             await app_db.open()
             stack.push_async_callback(app_db.close)
             await app_db.check_migrations()
+            await app.state.knowledge_bases.check_embedding_models()
             for store in vector_stores.values():
                 await store.open()
                 stack.push_async_callback(store.close)
@@ -152,7 +157,7 @@ def serve(config: AppConfig, env: Mapping[str, str]) -> None:
     app = create_app(config, env)
     # Fail here, with okb's message and exit status, rather than inside
     # uvicorn's startup.
-    asyncio.run(_check_app_db(app_db_url(config, env)))
+    asyncio.run(_check_app_db(config, app_db_url(config, env)))
     _treat_stop_signals_as_handled()
     log.info("okb listening on %s", config.server.bind)
     uvicorn.run(app, host=config.server.host, port=config.server.port, log_config=None)
@@ -162,21 +167,57 @@ def migrate(config: AppConfig, env: Mapping[str, str]) -> int:
     """Applies the pending app database migrations. Returns how many were applied."""
 
     async def run(url: str) -> int:
-        db = AppDb(url, max_size=1)
-        await db.open()
-        try:
+        async with _app_db(url) as db:
             return await db.migrate()
-        finally:
-            await db.close()
 
     return asyncio.run(run(app_db_url(config, env)))
 
 
-async def _check_app_db(url: str) -> None:
+def check_app_db(config: AppConfig, env: Mapping[str, str]) -> str:
+    """`check`'s counterpart for what needs the app database: the knowledge bases
+    stored there against the config. Skipped when the database cannot be used yet.
+    Returns a line saying what was checked, or why not."""
+
+    async def run(url: str) -> str:
+        async with _app_db(url) as db:
+            try:
+                await db.check_migrations()
+            except ConfigError as e:
+                return f"not checked: {e.message}"
+            checked = await _check_knowledge_bases(config, db)
+        what = "1 knowledge base matches" if checked == 1 else f"{checked} knowledge bases match"
+        return f"ok, {what} the config"
+
+    try:
+        url = app_db_url(config, env)
+    except ConfigError as e:
+        return f"not checked: {e.message}"
+    try:
+        return asyncio.run(run(url))
+    except StorageError as e:
+        return f"not checked: cannot reach it: {e.message}"
+
+
+async def _check_app_db(config: AppConfig, url: str) -> None:
+    async with _app_db(url) as db:
+        await db.check_migrations()
+        await _check_knowledge_bases(config, db)
+
+
+async def _check_knowledge_bases(config: AppConfig, db: AppDb) -> int:
+    """Returns how many knowledge bases were checked."""
+    kbs = await PgKnowledgeBases(db.pool).list()
+    check_embedding_models(config, kbs)
+    return len(kbs)
+
+
+@asynccontextmanager
+async def _app_db(url: str) -> AsyncIterator[AppDb]:
+    """A one-connection app database for a command."""
     db = AppDb(url, max_size=1)
     await db.open()
     try:
-        await db.check_migrations()
+        yield db
     finally:
         await db.close()
 

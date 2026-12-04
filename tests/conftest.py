@@ -3,6 +3,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, override
@@ -14,6 +15,17 @@ from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.image import DockerImage
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
+
+from okb.control_plane.app_db import AppDb
+from okb.control_plane.knowledge_bases.postgres import PgKnowledgeBases
+from okb.core.ids import new_knowledge_base_id
+from okb.core.model import (
+    EmbeddingSnapshot,
+    KnowledgeBase,
+    KnowledgeBaseStatus,
+    SearchType,
+    StorageConfiguration,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -63,6 +75,33 @@ def postgres() -> Iterator[str]:
     """A Postgres server with pgvector, for the whole run. Yields an admin URL."""
     with PostgresContainer(PGVECTOR_IMAGE, driver=None) as container:
         yield container.get_connection_url()
+
+
+async def store_a_knowledge_base(app_db_url: str) -> None:
+    """Migrates the app database and stores one knowledge base, `docs`, on
+    `openai-small` as the example config declares it."""
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    db = AppDb(app_db_url, max_size=1)
+    await db.open()
+    try:
+        await db.migrate()
+        await PgKnowledgeBases(db.pool).insert(
+            KnowledgeBase(
+                id=new_knowledge_base_id(),
+                name="docs",
+                description=None,
+                embedding=EmbeddingSnapshot(
+                    model_id="openai-small", model="text-embedding-3-small", dimensions=1536
+                ),
+                storage=StorageConfiguration(vector_store_id="main", index_name="public.docs"),
+                default_search_type=SearchType.SEMANTIC,
+                status=KnowledgeBaseStatus.ACTIVE,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    finally:
+        await db.close()
 
 
 def _fresh_database(admin_url: str) -> str:

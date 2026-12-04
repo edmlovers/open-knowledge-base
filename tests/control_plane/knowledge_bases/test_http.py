@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from okb.adapters.vector_stores.pgvector import create_table_sql
 from okb.config import AppConfig
+from okb.core.errors import ConfigError
 from okb.core.model import FieldMapping
 from okb.server import create_app, migrate
 from tests.conftest import StubEmbedder
@@ -230,6 +231,20 @@ def test_the_server_refuses_an_unmigrated_app_database(
     config: AppConfig, env: dict[str, str]
 ) -> None:
     with pytest.raises(Exception, match="run `okb migrate`"), TestClient(create_app(config, env)):
+        pass
+
+
+def test_the_server_refuses_to_start_when_a_model_in_use_changed(
+    client: TestClient, env: dict[str, str], stub_embedder: StubEmbedder
+) -> None:
+    assert client.post("/v1/knowledge-bases", json=body()).status_code == 201
+    changed = AppConfig.from_toml_str(
+        TOML.format(url=stub_embedder.url).replace('"secret-model-name"', '"another-model"')
+    )
+    with (
+        pytest.raises(ConfigError, match="'stub-8', used by 1 knowledge base"),
+        TestClient(create_app(changed, env)),
+    ):
         pass
 
 

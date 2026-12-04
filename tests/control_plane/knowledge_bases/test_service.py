@@ -8,9 +8,19 @@ import pytest
 from pydantic import ValidationError
 
 from okb.config import AppConfig
-from okb.control_plane.knowledge_bases.service import CreateKnowledgeBase, KnowledgeBaseService
+from okb.control_plane.knowledge_bases.service import (
+    CreateKnowledgeBase,
+    KnowledgeBaseService,
+    check_embedding_models,
+)
 from okb.core.embedding import InputType
-from okb.core.errors import ConflictError, InvalidInputError, NotFoundError, UnsupportedError
+from okb.core.errors import (
+    ConfigError,
+    ConflictError,
+    InvalidInputError,
+    NotFoundError,
+    UnsupportedError,
+)
 from okb.core.ids import KnowledgeBaseId, new_knowledge_base_id
 from okb.core.model import KnowledgeBase, KnowledgeBaseStatus, SearchType
 from okb.core.vector import IndexSpec, VectorStoreCapabilities
@@ -198,3 +208,118 @@ async def test_rejects_a_model_the_server_cannot_call(service: KnowledgeBaseServ
 async def test_a_missing_knowledge_base_is_not_found(service: KnowledgeBaseService) -> None:
     with pytest.raises(NotFoundError):
         await service.get(new_knowledge_base_id())
+
+
+# ------------------------------------------------- embedding models at startup --
+
+
+def config_with(**entry: Any) -> AppConfig:
+    """`CONFIG` with the `small` entry changed, or removed when `entry` is `None`."""
+    base = {"id": "small", "provider": "p", "model": "m-small", "dimensions": 8}
+    providers = {
+        "p": {"kind": "openai_compatible", "base_url": "http://p"},
+        "q": {"kind": "openai_compatible", "base_url": "http://q", "api_key_env": "Q_KEY"},
+    }
+    models = [] if entry.pop("removed", False) else [base | entry]
+    return AppConfig.from_dict(
+        {
+            "version": 1,
+            "app_db": {"url_env": "X"},
+            "providers": providers,
+            "embedding_models": models,
+        }
+    )
+
+
+async def stored(service: KnowledgeBaseService, *names: str) -> list[KnowledgeBase]:
+    return [await service.create(changed(name=name)) for name in names]
+
+
+async def test_unchanged_entries_pass(service: KnowledgeBaseService) -> None:
+    kbs = await stored(service, "a", "b")
+    check_embedding_models(CONFIG, kbs)
+    assert await service.check_embedding_models() == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"display_name": "Renamed"},
+        {"provider": "q"},
+        {"request_dimensions": True},
+        {"query_prefix": "q: ", "document_prefix": "d: "},
+    ],
+)
+async def test_fields_that_do_not_change_the_vectors_may_change(
+    service: KnowledgeBaseService, change: dict[str, Any]
+) -> None:
+    check_embedding_models(config_with(**change), await stored(service, "a"))
+
+
+def test_entries_no_knowledge_base_uses_may_change() -> None:
+    check_embedding_models(config_with(removed=True), [])
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"model": "m-large"}, "model changed from 'm-small' to 'm-large'"),
+        ({"dimensions": 16}, "dimensions changed from 8 to 16"),
+        (
+            {"model": "m-large", "dimensions": 16},
+            "model changed from 'm-small' to 'm-large', dimensions changed from 8 to 16",
+        ),
+        ({"removed": True}, "the entry was removed (it had model = 'm-small', dimensions = 8)"),
+    ],
+)
+async def test_a_changed_entry_in_use_fails(
+    service: KnowledgeBaseService, change: dict[str, Any], expected: str
+) -> None:
+    kbs = await stored(service, "b", "a")
+    with pytest.raises(ConfigError) as error:
+        check_embedding_models(config_with(**change), kbs)
+    message = error.value.message
+    assert f"  - 'small', used by 2 knowledge bases (a, b): {expected}\n" in message
+    assert "add a new entry with a new id" in message
+
+
+async def test_every_changed_entry_is_reported(service: KnowledgeBaseService) -> None:
+    [kb] = await stored(service, "a")
+    other = kb.model_copy(
+        update={
+            "name": "z",
+            "embedding": kb.embedding.model_copy(update={"model_id": "gone", "model": "g"}),
+        }
+    )
+    with pytest.raises(ConfigError) as error:
+        check_embedding_models(config_with(dimensions=4), [other, kb])
+    lines = error.value.message.splitlines()
+    assert lines[1:3] == [
+        (
+            "  - 'gone', used by 1 knowledge base (z): "
+            "the entry was removed (it had model = 'g', dimensions = 8)"
+        ),
+        "  - 'small', used by 1 knowledge base (a): dimensions changed from 8 to 4",
+    ]
+
+
+async def test_long_lists_of_knowledge_bases_are_cut(service: KnowledgeBaseService) -> None:
+    kbs = await stored(service, *"abcdefg")
+    with pytest.raises(
+        ConfigError, match=r"used by 7 knowledge bases \(a, b, c, d, e and 2 more\)"
+    ):
+        check_embedding_models(config_with(dimensions=4), kbs)
+
+
+async def test_the_service_checks_what_the_repository_holds(
+    repository: Repository, embedder: Embedder, service: KnowledgeBaseService
+) -> None:
+    await stored(service, "a")
+    changed_service = KnowledgeBaseService(
+        config=config_with(model="m-large"),
+        embedders={"small": embedder},
+        vector_stores={},
+        repository=repository,
+    )
+    with pytest.raises(ConfigError, match="model changed"):
+        await changed_service.check_embedding_models()

@@ -42,6 +42,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"{len(config.rerank_models)} rerank models, "
                     f"{len(config.vector_stores)} vector stores)"
                 )
+                print(f"app database: {server.check_app_db(config, env)}")
             case "migrate":
                 applied = server.migrate(config, env)
                 print(f"app database: {applied} migration(s) applied, schema is up to date")

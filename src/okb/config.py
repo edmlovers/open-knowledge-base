@@ -210,7 +210,7 @@ class AppConfig(_Strict):
 
     def validate_catalog(self) -> None:
         """Checks the file on its own. Checks against stored knowledge bases
-        (immutable model entries) happen at server startup."""
+        (immutable model entries) happen at server startup and in `okb check-config`."""
         if self.version != CONFIG_VERSION:
             raise ConfigError(
                 f"unsupported config version {self.version}; this build expects {CONFIG_VERSION}"
