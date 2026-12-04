@@ -1,4 +1,4 @@
-"""Runs the real `okb serve` process."""
+"""Runs the real `okb` process."""
 
 import signal
 import subprocess
@@ -8,18 +8,35 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
-def test_graceful_stop_exits_zero(repo_root: Path, tmp_path: Path, stop: signal.Signals) -> None:
+def write_config(repo_root: Path, tmp_path: Path) -> Path:
     config = tmp_path / "okb.toml"
     config.write_text(
         (repo_root / "okb.example.toml")
         .read_text(encoding="utf-8")
         .replace('bind = "127.0.0.1:8080"', 'bind = "127.0.0.1:0"')
     )
+    return config
+
+
+def okb(config: Path, *args: str) -> list[str]:
+    return [sys.executable, "-m", "okb", "-c", str(config), *args]
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_graceful_stop_exits_zero(
+    repo_root: Path, tmp_path: Path, app_db_url: str, stop: signal.Signals
+) -> None:
+    config = write_config(repo_root, tmp_path)
+    env = {"APP_DATABASE_URL": app_db_url, "VECTOR_DATABASE_URL": app_db_url}
+    run_env = {"PATH": "/usr/bin:/bin", **env}
+    migrated = subprocess.run(  # noqa: S603 (fixed arguments)
+        okb(config, "migrate"), env=run_env, capture_output=True, text=True, check=False
+    )
+    assert migrated.returncode == 0, migrated.stderr
+    assert "1 migration(s) applied" in migrated.stdout
+
     with subprocess.Popen(  # noqa: S603 (fixed arguments)
-        [sys.executable, "-m", "okb", "-c", str(config), "serve"],
-        stderr=subprocess.PIPE,
-        text=True,
+        okb(config, "serve"), env=run_env, stderr=subprocess.PIPE, text=True
     ) as proc:
         try:
             assert proc.stderr is not None
@@ -32,3 +49,15 @@ def test_graceful_stop_exits_zero(repo_root: Path, tmp_path: Path, stop: signal.
             assert proc.wait(timeout=10) == 0
         finally:
             proc.kill()
+
+
+def test_refuses_to_serve_an_unmigrated_app_database(
+    repo_root: Path, tmp_path: Path, app_db_url: str
+) -> None:
+    config = write_config(repo_root, tmp_path)
+    env = {"PATH": "/usr/bin:/bin", "APP_DATABASE_URL": app_db_url, "VECTOR_DATABASE_URL": "x"}
+    result = subprocess.run(  # noqa: S603 (fixed arguments)
+        okb(config, "serve"), env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert "the app database has not been migrated; run `okb migrate`" in result.stderr

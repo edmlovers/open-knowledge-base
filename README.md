@@ -92,10 +92,15 @@ docker compose up -d
 cp .env.example .env
 cp okb.example.toml okb.toml
 
-# Validate the configuration, then start the server
+# Validate the configuration, create the app database schema, start the server
 make install
 uv run okb check-config
+uv run okb migrate                      # run again after each upgrade
 uv run okb serve                        # http://127.0.0.1:8080/healthz
+
+# Before creating a knowledge base, create its table in the vector store
+uv run okb vector-table sql --table docs --embedding-model local-nomic          # print the SQL
+uv run okb vector-table sql --table docs --embedding-model local-nomic --apply  # or run it
 
 # In another terminal: the web UI, proxying API calls to the server
 cd ui && pnpm install && pnpm dev       # http://127.0.0.1:5173
@@ -132,6 +137,14 @@ url_env = "VECTOR_DATABASE_URL"
 
 See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
 
+### Vector tables
+
+Like Bedrock with its own vector stores, Open Knowledge Base never creates or drops tables in your vector database. Each knowledge base uses one table that you create beforehand and name when you create the knowledge base (`table` or `schema.table`). `okb vector-table sql` prints the recommended schema for a model, so a DBA can review it, and `--apply` runs it.
+
+A table needs the four mapped columns (primary key, `vector(n)` sized to the model, `text`, `jsonb` metadata), whose names you choose in the field mapping, plus fixed bookkeeping columns: `document_id`, `data_source_id`, `document_version`, `source_uri` and `text_search`. `text_search` must be a `tsvector` generated from the text column, since keyword search reads it. okb ranks by cosine distance, so the vector needs an HNSW or IVFFlat index with `vector_cosine_ops`. Creating a knowledge base checks all of this and explains what is missing. The table is recorded under its full name (`public.docs` for `docs`), and one table serves one knowledge base.
+
+### Immutable model entries
+
 An embedding model entry used by a knowledge base is **immutable**. Changing its `model` or `dimensions`, or removing it, would make the stored vectors meaningless, so the server refuses to start. To move to a new model, add an entry with a new id and create a new knowledge base.
 
 ## Bedrock compatibility
@@ -164,6 +177,8 @@ src/okb/
   config.py             the config file (catalog of models and stores)
   control_plane/        one package per feature:
     catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
+    knowledge_bases/      service.py  http.py  postgres.py (app database repository)
+    app_db.py             app database connection and migrations (migrations/*.sql)
   query/                retrieval: hybrid search, reranking, filters
   ingest/               ingestion pipeline
   adapters/             implementations of the ports
@@ -175,6 +190,8 @@ src/okb/
   cli.py                the `okb` command
 tests/                  mirrors src/okb
 ui/                     web UI (Vue 3, Naive UI)
+  src/features/<name>/  one folder per feature: api, pages, rules, routes
+  src/shared/           the typed API client generated from ui/openapi.json
 ```
 
 Dependencies point inwards, and [import-linter](https://import-linter.readthedocs.io/) enforces it on every run:
@@ -200,7 +217,7 @@ make install
 Before opening a pull request:
 
 ```sh
-make check            # ruff, mypy --strict, import-linter, deptry, pytest with coverage
+make check            # ruff, mypy --strict, import-linter, deptry, pytest with coverage (needs Docker)
 cd ui && pnpm build
 ```
 

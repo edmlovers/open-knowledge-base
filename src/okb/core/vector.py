@@ -108,11 +108,17 @@ class VectorStore(Protocol):
     @property
     def capabilities(self) -> VectorStoreCapabilities: ...
 
-    async def ensure_index(self, spec: IndexSpec) -> None:
-        """Creates the index if it does not exist; validates it if it does."""
-        ...
+    async def check_index(self, spec: IndexSpec) -> str:
+        """Checks that the user-created index exists and fits the spec (vector
+        size, mapped fields, the columns okb needs, a vector index). okb never
+        creates or drops indexes itself: users create them beforehand, as with
+        Bedrock's own vector stores.
 
-    async def drop_index(self, index: IndexRef) -> None: ...
+        Returns the index's canonical name (for pgvector, `schema.table`): two
+        spellings of one index give the same name, so it is what a knowledge
+        base stores.
+        """
+        ...
 
     async def upsert(self, index: IndexRef, chunks: list[ChunkRecord]) -> None:
         """Inserts or replaces chunks by id. Must be idempotent."""

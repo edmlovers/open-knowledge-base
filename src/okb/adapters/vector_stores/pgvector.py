@@ -1,12 +1,356 @@
 """`VectorStore` on pgvector.
 
-One table per knowledge base, HNSW index on the vector column, a `tsvector`
-column for the keyword side of hybrid search (fused with RRF), and metadata
-in `jsonb` for filter translation.
+Each knowledge base uses one table that the user creates beforehand, as with
+Bedrock's own vector stores. The server never creates or drops tables;
+`create_table_sql` produces the recommended schema for the
+`okb vector-table sql` command, which prints it or applies it.
+
+A table has the four mapped columns (primary key, vector, text, metadata) plus
+fixed-name bookkeeping columns, an HNSW (or IVFFlat) index on the vector and a
+`tsvector` column for the keyword side of hybrid search (fused with RRF).
 """
 
+import re
+from collections.abc import Iterable
+
+import psycopg
+from psycopg import sql
+from psycopg_pool import AsyncConnectionPool
+
+from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
 from okb.core.filter import FilterOp
-from okb.core.vector import VectorStoreCapabilities
+from okb.core.ids import DataSourceId
+from okb.core.model import FieldMapping
+from okb.core.vector import (
+    ChunkRecord,
+    DeleteSelector,
+    IndexRef,
+    IndexSpec,
+    ScoredChunk,
+    StoredDocumentVersion,
+    VectorQuery,
+    VectorStoreCapabilities,
+)
 
 CAPABILITIES = VectorStoreCapabilities(hybrid_search=True, filter_ops=frozenset(FilterOp))
 """What the pgvector adapter supports: hybrid search and every filter operator."""
+
+MAX_INDEXED_DIMENSIONS = 2000
+"""pgvector's limit for an HNSW or IVFFlat index on a `vector` column."""
+
+SYSTEM_COLUMNS: dict[str, str] = {
+    "document_id": "uuid",
+    "data_source_id": "uuid",
+    "document_version": "text",
+    "source_uri": "text",
+    "text_search": "tsvector",
+}
+"""Columns every table has besides the mapped ones, with their types.
+Ingestion and `Retrieve` rely on them."""
+
+PRIMARY_KEY_TYPES = ("text", "character varying", "uuid")
+"""okb's chunk ids are 32 hex digits, which Postgres also reads as a `uuid`
+(the type Bedrock's tables use)."""
+
+DISTANCE_OPS = "vector_cosine_ops"
+"""okb ranks chunks by cosine distance (`<=>`), so the vector index must be
+built with this operator class or searches cannot use it."""
+
+_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
+def create_table_sql(table: str, fields: FieldMapping, dimensions: int) -> list[str]:
+    """The recommended table for a knowledge base, as SQL statements to run in
+    order (in one transaction)."""
+    check_names(table, fields)
+    check_dimensions(dimensions)
+    t = _quote_table(table)
+    pk, vector, text, metadata = (
+        _quote(fields.primary_key_field),
+        _quote(fields.vector_field),
+        _quote(fields.text_field),
+        _quote(fields.metadata_field),
+    )
+    return [
+        "CREATE EXTENSION IF NOT EXISTS vector",
+        (
+            f"CREATE TABLE {t} (\n"
+            f"    {pk} text PRIMARY KEY,\n"
+            "    document_id uuid NOT NULL,\n"
+            "    data_source_id uuid NOT NULL,\n"
+            "    document_version text NOT NULL,\n"
+            "    source_uri text NOT NULL,\n"
+            f"    {text} text NOT NULL,\n"
+            f"    {vector} vector({dimensions}) NOT NULL,\n"
+            f"    {metadata} jsonb NOT NULL DEFAULT '{{}}',\n"
+            f"    text_search tsvector GENERATED ALWAYS AS (to_tsvector('simple', {text})) STORED\n"
+            ")"
+        ),
+        # Unnamed: Postgres picks a free name in the table's schema.
+        f"CREATE INDEX ON {t} USING hnsw ({vector} {DISTANCE_OPS})",
+        f"CREATE INDEX ON {t} USING gin (text_search)",
+        f"CREATE INDEX ON {t} (data_source_id, document_id)",
+    ]
+
+
+class PgVectorStore:
+    """A pgvector database declared under `[vector_stores.<id>]`."""
+
+    def __init__(self, pool: AsyncConnectionPool, *, store_id: str | None = None) -> None:
+        self._pool = pool
+        self._store_id = store_id
+        """The store's catalog id, for the commands error messages suggest."""
+
+    @classmethod
+    def lazy(cls, url: str, *, store_id: str | None = None, timeout: float = 10.0) -> PgVectorStore:
+        """A store whose pool opens with `open()`, so nothing connects yet.
+        `timeout` bounds the wait for a connection."""
+        return cls(
+            AsyncConnectionPool(url, min_size=0, max_size=10, timeout=timeout, open=False),
+            store_id=store_id,
+        )
+
+    async def open(self) -> None:
+        # Connections are made on first use, so the server starts while the
+        # store is down.
+        await self._pool.open(wait=False)
+
+    async def close(self) -> None:
+        await self._pool.close()
+
+    @property
+    def capabilities(self) -> VectorStoreCapabilities:
+        return CAPABILITIES
+
+    async def create_table(self, spec: IndexSpec) -> None:
+        """Runs `create_table_sql` in one transaction. For the CLI's `--apply`;
+        the server never calls it."""
+        statements = create_table_sql(
+            spec.index.index_name, spec.index.field_mapping, spec.dimensions
+        )
+        try:
+            async with self._pool.connection() as conn, conn.transaction():
+                for statement in statements:
+                    await conn.execute(sql.SQL(statement))
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
+
+    async def check_index(self, spec: IndexSpec) -> str:
+        fields = spec.index.field_mapping
+        check_names(spec.index.index_name, fields)
+        check_dimensions(spec.dimensions)
+        try:
+            async with self._pool.connection() as conn:
+                return await self._check_index(conn, spec)
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
+
+    async def _check_index(self, conn: psycopg.AsyncConnection, spec: IndexSpec) -> str:
+        fields = spec.index.field_mapping
+        # Resolve the name as Postgres does (search_path included), so `docs`
+        # and `public.docs` are recognised as one table.
+        row = await (
+            await conn.execute(
+                "SELECT c.oid, n.nspname::text, c.relname::text"
+                " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " WHERE c.oid = to_regclass(%s) AND c.relkind IN ('r', 'p')",
+                (spec.index.index_name,),
+            )
+        ).fetchone()
+        if row is None:
+            raise InvalidInputError(
+                f"table {spec.index.index_name} does not exist in the vector store; "
+                f"create it first, for example with `{self._create_command(spec)}`"
+            )
+        oid, schema, name = row
+        table = f"{schema}.{name}"
+        # The schema comes from the search_path, which the name check above
+        # never saw; the stored name must be as safe as a typed one.
+        try:
+            check_names(table, fields)
+        except InvalidInputError:
+            raise InvalidInputError(
+                f"table {spec.index.index_name} resolves to {table!r}; okb needs plain "
+                "lowercase schema and table names, so name it as schema.table with such names"
+            ) from None
+
+        columns = await (
+            await conn.execute(
+                "SELECT attname::text, format_type(atttypid, atttypmod) FROM pg_attribute"
+                " WHERE attrelid = %s AND attnum > 0 AND NOT attisdropped",
+                (oid,),
+            )
+        ).fetchall()
+        check_columns(table, fields, spec.dimensions, dict(columns))
+
+        primary_key = await (
+            await conn.execute(
+                "SELECT a.attname::text FROM pg_index i"
+                " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]"
+                " WHERE i.indrelid = %s AND i.indisprimary AND i.indnatts = 1",
+                (oid,),
+            )
+        ).fetchone()
+        if primary_key is None or primary_key[0] != fields.primary_key_field:
+            raise InvalidInputError(
+                f"table {table}: column {fields.primary_key_field} must be the table's "
+                "primary key, on its own"
+            )
+
+        # Keyword search reads text_search; if nothing fills it, hybrid
+        # searches silently match nothing.
+        if not await _exists(
+            conn,
+            "SELECT 1 FROM pg_attribute g"
+            " JOIN pg_attrdef e ON e.adrelid = g.attrelid AND e.adnum = g.attnum"
+            " JOIN pg_attribute t ON t.attrelid = g.attrelid"
+            # The generation expression depends on each column it reads.
+            " JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid"
+            "   AND d.refclassid = 'pg_class'::regclass"
+            "   AND d.refobjid = t.attrelid AND d.refobjsubid = t.attnum"
+            " WHERE g.attrelid = %s AND g.attname = 'text_search'"
+            "   AND g.attgenerated = 's' AND t.attname = %s",
+            (oid, fields.text_field),
+        ):
+            text = fields.text_field
+            raise InvalidInputError(
+                f"table {table}: text_search must be generated from {text}, for example "
+                f"text_search tsvector GENERATED ALWAYS AS (to_tsvector('simple', {text})) STORED"
+            )
+
+        # Without an approximate index on the distance okb uses, every search
+        # scans the whole table.
+        if not await _exists(
+            conn,
+            "SELECT 1 FROM pg_index i"
+            " JOIN pg_class c ON c.oid = i.indexrelid"
+            " JOIN pg_am am ON am.oid = c.relam"
+            " JOIN pg_opclass op ON op.oid = i.indclass[0]"
+            " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]"
+            " WHERE i.indrelid = %s AND a.attname = %s"
+            "   AND am.amname IN ('hnsw', 'ivfflat') AND op.opcname = %s",
+            (oid, fields.vector_field, DISTANCE_OPS),
+        ):
+            vector = fields.vector_field
+            raise InvalidInputError(
+                f"table {table} has no HNSW or IVFFlat index on {vector} with {DISTANCE_OPS} "
+                "(okb searches by cosine distance); create one, for example "
+                f"CREATE INDEX ON {table} USING hnsw ({vector} {DISTANCE_OPS})"
+            )
+        return table
+
+    def _create_command(self, spec: IndexSpec) -> str:
+        """The `okb` command that creates a table for this spec."""
+        parts = [
+            f"okb vector-table sql --table {spec.index.index_name} --dimensions {spec.dimensions}"
+        ]
+        if self._store_id is not None:
+            parts.append(f"--store {self._store_id}")
+        default = FieldMapping()
+        for name in ("primary_key_field", "vector_field", "text_field", "metadata_field"):
+            value = getattr(spec.index.field_mapping, name)
+            if value != getattr(default, name):
+                parts.append(f"--{name.replace('_', '-')} {value}")
+        return " ".join(parts)
+
+    # Writing and reading chunks arrive with ingestion and Retrieve.
+
+    async def upsert(self, index: IndexRef, chunks: list[ChunkRecord]) -> None:  # noqa: ARG002 (not yet)
+        raise _not_yet("writing chunks")
+
+    async def delete(self, index: IndexRef, selector: DeleteSelector) -> int:  # noqa: ARG002 (not yet)
+        raise _not_yet("deleting chunks")
+
+    async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:  # noqa: ARG002 (not yet)
+        raise _not_yet("querying chunks")
+
+    async def document_versions(
+        self,
+        index: IndexRef,  # noqa: ARG002 (not yet)
+        data_source_id: DataSourceId,  # noqa: ARG002 (not yet)
+    ) -> list[StoredDocumentVersion]:
+        raise _not_yet("listing document versions")
+
+
+async def _exists(conn: psycopg.AsyncConnection, query: str, params: tuple[object, ...]) -> bool:
+    row = await (await conn.execute(f"SELECT EXISTS ({query})", params)).fetchone()
+    return bool(row and row[0])
+
+
+def _not_yet(what: str) -> UnsupportedError:
+    return UnsupportedError(f"{what} is not implemented by the pgvector store yet")
+
+
+def check_columns(
+    table: str, fields: FieldMapping, dimensions: int, columns: dict[str, str]
+) -> None:
+    """Every column okb uses must exist with the right type."""
+    expected: Iterable[tuple[str, tuple[str, ...]]] = [
+        (fields.primary_key_field, PRIMARY_KEY_TYPES),
+        (fields.vector_field, (f"vector({dimensions})",)),
+        (fields.text_field, ("text",)),
+        (fields.metadata_field, ("jsonb",)),
+        *((name, (type_,)) for name, type_ in SYSTEM_COLUMNS.items()),
+    ]
+    for column, types in expected:
+        actual = columns.get(column)
+        if actual is None:
+            raise InvalidInputError(f"table {table} has no column {column} ({' or '.join(types)})")
+        if actual not in types:
+            raise InvalidInputError(
+                f"table {table}: column {column} is {actual}, expected {' or '.join(types)}"
+            )
+
+
+def check_dimensions(dimensions: int) -> None:
+    if not 1 <= dimensions <= MAX_INDEXED_DIMENSIONS:
+        raise UnsupportedError(
+            f"pgvector can index 1 to {MAX_INDEXED_DIMENSIONS} dimensions; "
+            f"the model has {dimensions}"
+        )
+
+
+def check_names(table: str, fields: FieldMapping) -> None:
+    """Table and column names are interpolated into SQL, so they are restricted
+    to plain lowercase identifiers (and quoted as well). A table may be
+    qualified with its schema: `schema.table`."""
+    parts = table.split(".")
+    if len(parts) > 2:
+        raise InvalidInputError(f"table {table!r}: use `table` or `schema.table`")
+    for part in parts:
+        _check_identifier(part)
+
+    mapped = [
+        fields.primary_key_field,
+        fields.vector_field,
+        fields.text_field,
+        fields.metadata_field,
+    ]
+    for i, name in enumerate(mapped):
+        _check_identifier(name)
+        if name in SYSTEM_COLUMNS:
+            raise InvalidInputError(f"field name {name!r} is reserved by okb")
+        if name in mapped[:i]:
+            raise InvalidInputError(
+                f"field {name!r} is mapped twice; each field needs its own column"
+            )
+
+
+def _check_identifier(name: str) -> None:
+    if not _IDENTIFIER.fullmatch(name):
+        raise InvalidInputError(
+            f"{name!r} is not a valid name: use lowercase letters, digits and _, "
+            "starting with a letter or _, up to 63 characters"
+        )
+
+
+def _quote(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _quote_table(table: str) -> str:
+    return ".".join(_quote(part) for part in table.split("."))
+
+
+def _storage_error(e: psycopg.Error) -> StorageError:
+    return StorageError(f"vector store: {e}", retryable=isinstance(e, psycopg.OperationalError))

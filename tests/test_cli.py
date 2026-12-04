@@ -73,3 +73,95 @@ def test_check_config_runs_the_wiring_checks(
     monkeypatch.setattr("okb.server.VECTOR_STORE_CAPABILITIES", {})
     assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 1
     assert "no adapter for vector store kind(s): pgvector" in capsys.readouterr().err
+
+
+def test_migrate_needs_the_app_database_url(
+    repo_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("APP_DATABASE_URL", raising=False)
+    monkeypatch.chdir(repo_root / "ui")  # no .env there
+    assert main(["-c", str(repo_root / "okb.example.toml"), "migrate"]) == 1
+    assert "environment variable APP_DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def test_reads_a_dotenv_file_in_the_working_directory(
+    repo_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("APP_DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("APP_DATABASE_URL=postgresql://okb@127.0.0.1:1/x\n")
+    assert main(["-c", str(repo_root / "okb.example.toml"), "migrate"]) == 1
+    # Got past the missing variable, to the connection.
+    assert "storage error: app database" in capsys.readouterr().err
+
+
+def test_vector_table_sql_prints_the_schema(
+    repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = str(repo_root / "okb.example.toml")
+    argv = ["-c", config, "vector-table", "sql", "--table", "kb.docs"]
+    assert main([*argv, "--embedding-model", "local-nomic", "--text-field", "body"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("-- Knowledge base table for vector store 'main' (768 dimensions).")
+    assert '"embedding" vector(768) NOT NULL' in out
+    assert "to_tsvector('simple', \"body\")" in out
+    assert out.rstrip().endswith("COMMIT;")
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--embedding-model", "nope"], "unknown embedding model 'nope'"),
+        (["--dimensions", "8", "--store", "nope"], "unknown vector store 'nope'"),
+        (["--dimensions", "3000"], "pgvector can index 1 to 2000 dimensions"),
+    ],
+)
+def test_vector_table_sql_rejects_bad_options(
+    repo_root: Path, capsys: pytest.CaptureFixture[str], args: list[str], message: str
+) -> None:
+    config = str(repo_root / "okb.example.toml")
+    assert main(["-c", config, "vector-table", "sql", "--table", "docs", *args]) == 1
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("stores", "message"),
+    [
+        ("", "the config declares no vector store"),
+        (
+            (
+                '[vector_stores.a]\nkind = "pgvector"\nurl_env = "A"\n'
+                '[vector_stores.b]\nkind = "pgvector"\nurl_env = "B"\n'
+            ),
+            "choose one with --store",
+        ),
+    ],
+)
+def test_vector_table_sql_needs_one_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stores: str, message: str
+) -> None:
+    path = tmp_path / "okb.toml"
+    path.write_text(f"version = 1\n[app_db]\nurl_env = 'X'\n{stores}")
+    assert main(["-c", str(path), "vector-table", "sql", "--table", "t", "--dimensions", "8"]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_vector_table_sql_apply_creates_a_usable_table(
+    repo_root: Path,
+    vector_db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("VECTOR_DATABASE_URL", vector_db_url)
+    config = str(repo_root / "okb.example.toml")
+    argv = ["-c", config, "vector-table", "sql", "--table", "docs", "--dimensions", "8"]
+    assert main([*argv, "--apply"]) == 0
+    assert "created table public.docs in vector store 'main' (8 dimensions)" in (
+        capsys.readouterr().out
+    )
+    # Running it again fails: the table exists.
+    assert main([*argv, "--apply"]) == 1
+    assert "already exists" in capsys.readouterr().err

@@ -9,7 +9,7 @@ node_modules/
 /ui/dist
 .env
 /okb.toml
-/ui/src/api/schema.d.ts
+/ui/src/shared/api/schema.d.ts
 .coverage
 htmlcov/
 coverage.xml

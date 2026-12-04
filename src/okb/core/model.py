@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import Field
 
 from okb.core.chunk import ChunkingConfiguration, FixedSizeChunkingConfiguration
+from okb.core.errors import InvalidInputError
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.parse import ParsingConfiguration
 from okb.core.schema import ApiOutput
@@ -34,19 +35,27 @@ class EmbeddingSnapshot(ApiOutput, frozen=True):
 
 
 class FieldMapping(ApiOutput, frozen=True):
+    """Which of the user's columns hold what, as in Bedrock's RDS field mapping.
+
+    Bookkeeping columns okb needs besides these have fixed names.
+    """
+
+    primary_key_field: str = "id"
+    """Holds the chunk id."""
     vector_field: str = "embedding"
     text_field: str = "text"
+    """Holds the chunk text."""
     metadata_field: str = "metadata"
+    """Holds the chunk metadata (`jsonb`), which filters run on."""
 
 
-class StorageConfiguration(ApiOutput):
+class StorageConfiguration(ApiOutput, frozen=True):
     vector_store_id: str
     """Name of a `[vector_stores.*]` entry in the config."""
     index_name: str
-    """Table / index / collection name in that store. One per KB."""
+    """Table / index / collection name in that store, created by the user before
+    the KB (okb never creates or drops it). One per KB."""
     field_mapping: FieldMapping = Field(default_factory=FieldMapping)
-    managed: bool
-    """Whether okb created the index (and may drop it when the KB is deleted)."""
 
 
 class KnowledgeBaseStatus(StrEnum):
@@ -56,7 +65,38 @@ class KnowledgeBaseStatus(StrEnum):
     FAILED = "FAILED"
 
 
-class KnowledgeBase(ApiOutput):
+NAME_MAX_LEN = 100
+"""Longest knowledge base name, as in Bedrock's `CreateKnowledgeBase`."""
+
+DESCRIPTION_MAX_LEN = 200
+"""Longest knowledge base description, as in Bedrock's `CreateKnowledgeBase`."""
+
+
+def validate_name(name: str) -> None:
+    """Checks a name against Bedrock's pattern `([0-9a-zA-Z][_-]?){1,100}`:
+    letters and digits, each optionally followed by a single `-` or `_`."""
+    groups = 0
+    prev_alnum = False
+    for c in name:
+        if c.isascii() and c.isalnum():
+            groups += 1
+            prev_alnum = True
+        elif c in "-_" and prev_alnum:
+            prev_alnum = False
+        else:
+            raise InvalidInputError(
+                "name may contain letters and digits, each optionally followed by a single - or _"
+            )
+    if not 1 <= groups <= NAME_MAX_LEN:
+        raise InvalidInputError(f"name must have 1 to {NAME_MAX_LEN} letters or digits")
+
+
+def validate_description(description: str) -> None:
+    if len(description) > DESCRIPTION_MAX_LEN:
+        raise InvalidInputError(f"description must be at most {DESCRIPTION_MAX_LEN} characters")
+
+
+class KnowledgeBase(ApiOutput, frozen=True):
     id: KnowledgeBaseId
     name: str
     description: str | None = None

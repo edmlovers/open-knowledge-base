@@ -11,10 +11,13 @@ services. Routes:
 - `/`: the UI
 """
 
+import asyncio
 import json
 import logging
 import signal
 import threading
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -22,12 +25,18 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
 import okb
+from okb.adapters import providers
 from okb.adapters.vector_stores import pgvector
 from okb.config import AppConfig
+from okb.control_plane.app_db import AppDb
 from okb.control_plane.catalog import http as catalog_http
 from okb.control_plane.catalog.service import CatalogService
+from okb.control_plane.knowledge_bases import http as knowledge_bases_http
+from okb.control_plane.knowledge_bases.postgres import PgKnowledgeBases
+from okb.control_plane.knowledge_bases.service import KnowledgeBaseService
 from okb.core.vector import VectorStoreCapabilities
 from okb.server import errors
+from okb.server.bootstrap import app_db_url, pgvector_store
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +46,36 @@ VECTOR_STORE_CAPABILITIES: dict[str, VectorStoreCapabilities] = {
 """What each vector store adapter supports, by config `kind`."""
 
 
-def create_app(config: AppConfig) -> FastAPI:
+def check(config: AppConfig) -> None:
+    """The wiring checks that need no environment: every declared option has an
+    adapter in this build."""
+    CatalogService(config, VECTOR_STORE_CAPABILITIES)
+
+
+def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
+    """The whole server. URLs and secrets are read from `env` now; nothing
+    connects until the app starts, when it also refuses to run on an app
+    database that is not migrated."""
+    app_db = AppDb(app_db_url(config, env))
+    vector_stores = {
+        store_id: pgvector_store(config, store_id, env) for store_id in config.vector_stores
+    }
+    embedders = providers.embedding_models(config, env)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        async with AsyncExitStack() as stack:
+            await app_db.open()
+            stack.push_async_callback(app_db.close)
+            await app_db.check_migrations()
+            for store in vector_stores.values():
+                await store.open()
+                stack.push_async_callback(store.close)
+            for embedder in embedders.values():
+                if isinstance(embedder, providers.OpenAiCompatibleEmbedder):
+                    stack.push_async_callback(embedder.aclose)
+            yield
+
     app = FastAPI(
         title="okb control plane",
         description="Manage knowledge bases and read the model catalog.",
@@ -45,15 +83,29 @@ def create_app(config: AppConfig) -> FastAPI:
         license_info={"name": "Apache-2.0", "identifier": "Apache-2.0"},
         openapi_tags=[
             {
+                "name": knowledge_bases_http.TAG,
+                "description": "Knowledge bases and where their chunks are stored",
+            },
+            {
                 "name": catalog_http.TAG,
                 "description": "Options declared by the admin in the config file",
-            }
+            },
         ],
         openapi_url="/v1/openapi.json",
         docs_url=None,
         redoc_url=None,
+        lifespan=lifespan,
+        # One schema per model: request and response share `FieldMapping`.
+        separate_input_output_schemas=False,
     )
     app.state.catalog = CatalogService(config, VECTOR_STORE_CAPABILITIES)
+    app.state.knowledge_bases = KnowledgeBaseService(
+        config=config,
+        embedders=embedders,
+        vector_stores=vector_stores,
+        repository=PgKnowledgeBases(app_db.pool),
+    )
+    app.include_router(knowledge_bases_http.router, prefix="/v1")
     app.include_router(catalog_http.router, prefix="/v1")
     errors.install(app)
 
@@ -67,10 +119,11 @@ def create_app(config: AppConfig) -> FastAPI:
 def openapi_document() -> dict[str, Any]:
     """The OpenAPI document of the control plane, generated from the handlers.
 
-    It does not depend on the config, so any config will do.
+    It does not depend on the config or the environment, so any will do.
     """
     config = AppConfig.from_dict({"version": 1, "app_db": {"url_env": "APP_DATABASE_URL"}})
-    return create_app(config).openapi()
+    app = create_app(config, {"APP_DATABASE_URL": "postgresql://openapi.invalid/okb"})
+    return app.openapi()
 
 
 def openapi_json() -> str:
@@ -78,16 +131,42 @@ def openapi_json() -> str:
     return json.dumps(openapi_document(), indent=2, ensure_ascii=False) + "\n"
 
 
-def serve(config: AppConfig) -> None:
+def serve(config: AppConfig, env: Mapping[str, str]) -> None:
     """Serves until Ctrl-C / SIGTERM.
 
     Logging is left to the caller: uvicorn's loggers propagate to the root
     logger instead of installing their own handlers.
     """
-    app = create_app(config)
+    app = create_app(config, env)
+    # Fail here, with okb's message and exit status, rather than inside
+    # uvicorn's startup.
+    asyncio.run(_check_app_db(app_db_url(config, env)))
     _treat_stop_signals_as_handled()
     log.info("okb listening on %s", config.server.bind)
     uvicorn.run(app, host=config.server.host, port=config.server.port, log_config=None)
+
+
+def migrate(config: AppConfig, env: Mapping[str, str]) -> int:
+    """Applies the pending app database migrations. Returns how many were applied."""
+
+    async def run(url: str) -> int:
+        db = AppDb(url, max_size=1)
+        await db.open()
+        try:
+            return await db.migrate()
+        finally:
+            await db.close()
+
+    return asyncio.run(run(app_db_url(config, env)))
+
+
+async def _check_app_db(url: str) -> None:
+    db = AppDb(url, max_size=1)
+    await db.open()
+    try:
+        await db.check_migrations()
+    finally:
+        await db.close()
 
 
 def _treat_stop_signals_as_handled() -> None:
