@@ -17,9 +17,13 @@ okb = "okb.cli:main"
 
 [dependency-groups]
 dev = [
+    "deptry>=0.25.1",
     "httpx2>=1.0",
+    "import-linter>=2.17",
     "mypy>=1.18",
+    "pre-commit>=4.7.0",
     "pytest>=8.4",
+    "pytest-cov>=7.1.0",
     "ruff>=0.14",
 ]
 
@@ -27,20 +31,151 @@ dev = [
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
+# ------------------------------------------------------------------- ruff --
+
 [tool.ruff]
 line-length = 100
 target-version = "py314"
+src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "T20"]
+select = [
+    "F",     # pyflakes
+    "E", "W", # pycodestyle
+    "I",     # isort
+    "N",     # pep8-naming
+    "UP",    # pyupgrade
+    "B",     # bugbear
+    "A",     # shadowed builtins
+    "C4",    # comprehensions
+    "DTZ",   # naive datetimes
+    "T10",   # debugger
+    "T20",   # print
+    "ISC",   # implicit string concat
+    "LOG", "G", # logging
+    "PIE",
+    "PT",    # pytest style
+    "RET",   # return
+    "SIM",   # simplify
+    "TID",   # tidy imports
+    "ARG",   # unused arguments
+    "PTH",   # pathlib
+    "ERA",   # commented-out code
+    "PL",    # pylint
+    "TRY",   # exceptions
+    "FLY",
+    "PERF",
+    "FURB",
+    "S",     # bandit (security)
+    "BLE",   # blind except
+    "FBT",   # boolean positional args
+    "C90",   # complexity
+    "RUF",
+]
+ignore = [
+    "TRY003",  # messages built at the raise site are fine
+    "PLR2004", # magic numbers in comparisons
+    "ISC001",  # conflicts with the formatter
+]
 
 [tool.ruff.lint.per-file-ignores]
 "src/okb/cli.py" = ["T20"]
+"tests/**" = ["S101", "PLR2004", "FBT"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 6
+
+# ------------------------------------------------------------------- mypy --
 
 [tool.mypy]
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
 strict = true
+warn_unreachable = true
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+    "possibly-undefined",
+    "unused-awaitable",
+    "explicit-override",
+]
 plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ----------------------------------------------------------------- pytest --
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["okb"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "\\.\\.\\.",
+    "raise NotImplementedError",
+]
+
+# --------------------------------------------------------- import-linter --
+# The architecture, checked on every run. See src/okb/control_plane/__init__.py.
+
+[tool.importlinter]
+root_package = "okb"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers: entry points > composition root > features and adapters > config > core"
+type = "layers"
+layers = [
+    "okb.__main__",
+    "okb.cli",
+    "okb.server",
+    "okb.control_plane | okb.query | okb.ingest | okb.adapters",
+    "okb.config",
+    "okb.core",
+]
+containers = []
+
+[[tool.importlinter.contracts]]
+name = "Features and adapters do not depend on each other"
+type = "independence"
+modules = ["okb.control_plane", "okb.query", "okb.ingest", "okb.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "The domain and the services know nothing about HTTP or the server"
+type = "forbidden"
+source_modules = [
+    "okb.core",
+    "okb.config",
+    "okb.control_plane.*.service",
+    "okb.query",
+    "okb.ingest",
+    "okb.adapters",
+]
+forbidden_modules = ["fastapi", "starlette", "uvicorn"]
+allow_indirect_imports = true
+
+# ----------------------------------------------------------------- deptry --
+
+[tool.deptry]
+known_first_party = ["okb"]

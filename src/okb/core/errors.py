@@ -6,6 +6,7 @@ document `FAILED` without retrying.
 """
 
 from datetime import timedelta
+from typing import override
 
 
 class OkbError(Exception):
@@ -17,6 +18,7 @@ class OkbError(Exception):
         super().__init__(message)
         self.message = message
 
+    @override
     def __str__(self) -> str:
         return f"{self.prefix}: {self.message}"
 
@@ -64,10 +66,12 @@ class ProviderError(OkbError):
         self._retry_after = retry_after
 
     @property
+    @override
     def retryable(self) -> bool:
         return self._retryable
 
     @property
+    @override
     def retry_after(self) -> timedelta | None:
         return self._retry_after
 
@@ -82,6 +86,7 @@ class StorageError(OkbError):
         self._retryable = retryable
 
     @property
+    @override
     def retryable(self) -> bool:
         return self._retryable
 

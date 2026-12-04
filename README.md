@@ -93,7 +93,7 @@ cp .env.example .env
 cp okb.example.toml okb.toml
 
 # Validate the configuration, then start the server
-uv sync
+make install
 uv run okb check-config
 uv run okb serve                        # http://127.0.0.1:8080/healthz
 
@@ -160,34 +160,51 @@ After the first release, in rough order of priority:
 
 ```
 src/okb/
-  core/                 domain types and extension interfaces
-  providers/            embedding and rerank providers
-  vector_stores/        vector stores (pgvector)
-  sources/              data sources (S3)
-  parsers/              built-in document parsers
-  ingest/               ingestion pipeline
+  core/                 domain types, errors and ports (Protocols); no I/O, no framework
+  config.py             the config file (catalog of models and stores)
+  control_plane/        one package per feature:
+    catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
   query/                retrieval: hybrid search, reranking, filters
-  server/               HTTP server (FastAPI): control plane, data plane
+  ingest/               ingestion pipeline
+  adapters/             implementations of the ports
+    providers/            embedding and rerank providers
+    vector_stores/        pgvector
+    sources/              S3
+    parsers/              built-in document parsers
+  server/               composition root: builds adapters, wires services, serves HTTP
   cli.py                the `okb` command
-tests/                  pytest suite
+tests/                  mirrors src/okb
 ui/                     web UI (Vue 3, Naive UI)
 ```
 
-Each adapter implements a protocol from `okb.core`, so a new provider, vector store, data source or parser does not touch the core.
+Dependencies point inwards, and [import-linter](https://import-linter.readthedocs.io/) enforces it on every run:
+
+```
+cli  →  server  →  control_plane | query | ingest | adapters  →  config  →  core
+```
+
+- `core` knows nothing about HTTP, databases or vendors. Services in `control_plane` and `query` depend on its ports, never on an adapter or on FastAPI.
+- Features and adapters do not import each other. Only `server` instantiates adapters and passes them to services.
+- A new provider, vector store, data source or parser is a new module under `adapters/`, registered in `server`; the core does not change.
 
 ## Contributing
 
 Contributions are welcome once the core lands. Until then, issues with questions, use cases and feedback on the design are the most helpful.
 
+Set up once, which also installs the pre-commit hooks:
+
+```sh
+make install
+```
+
 Before opening a pull request:
 
 ```sh
-uv run ruff format .
-uv run ruff check .
-uv run mypy src tests
-uv run pytest
+make check            # ruff, mypy --strict, import-linter, deptry, pytest with coverage
 cd ui && pnpm build
 ```
+
+`make fmt` formats and auto-fixes. After changing the control-plane API, run `make openapi` to regenerate `ui/openapi.json`; a test fails while it is out of date.
 
 ## License
 

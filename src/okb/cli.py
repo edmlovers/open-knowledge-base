@@ -7,10 +7,12 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import override
 
 import okb
-from okb.core.config import AppConfig
+from okb.config import AppConfig
 from okb.core.errors import OkbError
+from okb.server import openapi_json, serve
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -19,8 +21,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "openapi":
         # Needs no config: the document only depends on the code.
-        from okb.server import openapi_json
-
         sys.stdout.write(openapi_json())
         return 0
 
@@ -38,8 +38,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{len(config.vector_stores)} vector stores)"
             )
         case "serve":
-            from okb.server import serve
-
             serve(config)
     return 0
 
@@ -72,6 +70,7 @@ def _env_flag(name: str) -> bool:
 
 
 class _JsonFormatter(logging.Formatter):
+    @override
     def format(self, record: logging.LogRecord) -> str:
         entry = {
             "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),

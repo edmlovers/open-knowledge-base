@@ -1,6 +1,6 @@
 import pytest
 
-from okb.core.config import AppConfig
+from okb.config import AppConfig
 from okb.core.errors import ConfigError
 
 MINIMAL = """

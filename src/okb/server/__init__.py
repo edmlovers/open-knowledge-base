@@ -1,6 +1,8 @@
-"""The okb HTTP server.
+"""The okb HTTP server and composition root.
 
-Routes:
+This is the only package that instantiates adapters and wires them into the
+services. Routes:
+
 - `/healthz`: the process is alive
 - `/v1/...`: control plane (knowledge bases, data sources, ingestion jobs,
   catalog), described by OpenAPI
@@ -18,10 +20,19 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
 import okb
-from okb.core.config import AppConfig
-from okb.server import catalog
+from okb.adapters.vector_stores import pgvector
+from okb.config import AppConfig
+from okb.control_plane.catalog import http as catalog_http
+from okb.control_plane.catalog.service import CatalogService
+from okb.core.vector import VectorStoreCapabilities
+from okb.server import errors
 
 log = logging.getLogger(__name__)
+
+VECTOR_STORE_CAPABILITIES: dict[str, VectorStoreCapabilities] = {
+    "pgvector": pgvector.CAPABILITIES,
+}
+"""What each vector store adapter supports, by config `kind`."""
 
 
 def create_app(config: AppConfig) -> FastAPI:
@@ -32,7 +43,7 @@ def create_app(config: AppConfig) -> FastAPI:
         license_info={"name": "Apache-2.0", "identifier": "Apache-2.0"},
         openapi_tags=[
             {
-                "name": catalog.TAG,
+                "name": catalog_http.TAG,
                 "description": "Options declared by the admin in the config file",
             }
         ],
@@ -40,8 +51,9 @@ def create_app(config: AppConfig) -> FastAPI:
         docs_url=None,
         redoc_url=None,
     )
-    app.state.config = config
-    app.include_router(catalog.router, prefix="/v1")
+    app.state.catalog = CatalogService(config, VECTOR_STORE_CAPABILITIES)
+    app.include_router(catalog_http.router, prefix="/v1")
+    errors.install(app)
 
     @app.get("/healthz", response_class=PlainTextResponse, include_in_schema=False)
     def healthz() -> str:
@@ -70,10 +82,6 @@ def serve(config: AppConfig) -> None:
     Logging is left to the caller: uvicorn's loggers propagate to the root
     logger instead of installing their own handlers.
     """
+    app = create_app(config)
     log.info("okb listening on %s", config.server.bind)
-    uvicorn.run(
-        create_app(config),
-        host=config.server.host,
-        port=config.server.port,
-        log_config=None,
-    )
+    uvicorn.run(app, host=config.server.host, port=config.server.port, log_config=None)

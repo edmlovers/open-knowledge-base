@@ -10,3 +10,6 @@ node_modules/
 .env
 /okb.toml
 /ui/src/api/schema.d.ts
+.coverage
+htmlcov/
+coverage.xml

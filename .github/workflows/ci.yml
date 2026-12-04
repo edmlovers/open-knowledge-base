@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   python:
-    name: Python (ruff, mypy, pytest)
+    name: Python (lint, types, architecture, tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -29,13 +29,19 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Lint
-        run: uv run ruff check .
+        run: uv run ruff check --output-format=github .
 
       - name: Type check
-        run: uv run mypy src tests
+        run: uv run mypy
+
+      - name: Architecture
+        run: uv run lint-imports
+
+      - name: Dependencies
+        run: uv run deptry src
 
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --cov
 
   ui:
     name: UI (typecheck, build)
