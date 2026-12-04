@@ -22,7 +22,8 @@ CONFIG_VERSION = 1
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # Strict types: `dimensions = "1536"` or `= true` is an error, not a coercion.
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class ServerConfig(_Strict):

@@ -49,3 +49,26 @@ def test_rejects_invalid_bind(bind: str) -> None:
 def test_accepts_ipv6_bind() -> None:
     config = AppConfig.from_toml_str(MINIMAL + '[server]\nbind = "[::1]:9000"\n')
     assert (config.server.host, config.server.port) == ("::1", 9000)
+
+
+@pytest.mark.parametrize("value", ["true", '"1536"', "8.0"])
+def test_rejects_wrongly_typed_values_instead_of_coercing(value: str) -> None:
+    with pytest.raises(ConfigError, match=r"embedding_models\.0\.dimensions"):
+        AppConfig.from_toml_str(
+            MINIMAL
+            + f"""
+            [providers.p]
+            kind = "openai_compatible"
+            base_url = "http://x/v1"
+            [[embedding_models]]
+            id = "m"
+            provider = "p"
+            model = "x"
+            dimensions = {value}
+            """
+        )
+
+
+def test_rejects_version_as_string() -> None:
+    with pytest.raises(ConfigError, match="version"):
+        AppConfig.from_toml_str(MINIMAL.replace("version = 1", 'version = "1"'))

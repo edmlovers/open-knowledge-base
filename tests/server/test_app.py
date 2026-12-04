@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from okb.config import AppConfig
 from okb.server import create_app, openapi_json
+from tests.conftest import assert_no_leak
 
 
 def test_healthz(example_toml: str) -> None:
@@ -14,7 +15,9 @@ def test_healthz(example_toml: str) -> None:
 
 def test_serves_openapi_document(example_toml: str) -> None:
     client = TestClient(create_app(AppConfig.from_toml_str(example_toml)))
-    paths = client.get("/v1/openapi.json").json()["paths"]
+    res = client.get("/v1/openapi.json")
+    assert_no_leak("/v1/openapi.json", res.text)
+    paths = res.json()["paths"]
     assert set(paths) >= {"/v1/embedding-models", "/v1/rerank-models", "/v1/vector-stores"}
 
 

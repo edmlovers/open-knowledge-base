@@ -5,19 +5,7 @@ from fastapi.testclient import TestClient
 
 from okb.config import AppConfig
 from okb.server import create_app
-
-# Strings from the example config that must never leave the server.
-SECRETS_AND_INTERNALS = [
-    "OPENAI_API_KEY",
-    "COHERE_API_KEY",
-    "VECTOR_DATABASE_URL",
-    "APP_DATABASE_URL",
-    "_env",
-    "http",
-    "localhost",
-    '"provider"',
-    "search_query",
-]
+from tests.conftest import assert_no_leak
 
 
 @pytest.fixture
@@ -28,8 +16,7 @@ def client(example_toml: str) -> TestClient:
 def get(client: TestClient, path: str) -> Any:
     res = client.get(path)
     assert res.status_code == 200, f"GET {path}"
-    for s in SECRETS_AND_INTERNALS:
-        assert s not in res.text, f"GET {path} leaks {s!r}: {res.text}"
+    assert_no_leak(path, res.text)
     return res.json()
 
 

@@ -6,44 +6,44 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
 from okb.control_plane.catalog.service import CatalogService
-from okb.core.schema import ApiModel
+from okb.core.schema import ApiOutput
 
 TAG = "catalog"
 
 router = APIRouter(tags=[TAG])
 
 
-class EmbeddingModel(ApiModel):
+class EmbeddingModel(ApiOutput):
     id: str
     display_name: str
     dimensions: int = Field(ge=0)
 
 
-class RerankModel(ApiModel):
+class RerankModel(ApiOutput):
     id: str
     display_name: str
 
 
-class VectorStoreCapabilities(ApiModel):
+class VectorStoreCapabilities(ApiOutput):
     hybrid_search: bool = Field(description="Whether the store can serve `HYBRID` searches.")
 
 
-class VectorStore(ApiModel):
+class VectorStore(ApiOutput):
     id: str
     display_name: str
     kind: str = Field(description="The kind of store, such as `pgvector`.")
     capabilities: VectorStoreCapabilities
 
 
-class EmbeddingModelList(ApiModel):
+class EmbeddingModelList(ApiOutput):
     items: list[EmbeddingModel]
 
 
-class RerankModelList(ApiModel):
+class RerankModelList(ApiOutput):
     items: list[RerankModel]
 
 
-class VectorStoreList(ApiModel):
+class VectorStoreList(ApiOutput):
     items: list[VectorStore]
 
 

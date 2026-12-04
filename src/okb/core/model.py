@@ -13,7 +13,7 @@ from pydantic import Field
 from okb.core.chunk import ChunkingConfiguration, FixedSizeChunkingConfiguration
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.parse import ParsingConfiguration
-from okb.core.schema import ApiModel
+from okb.core.schema import ApiOutput
 
 
 class SearchType(StrEnum):
@@ -23,7 +23,7 @@ class SearchType(StrEnum):
     HYBRID = "HYBRID"
 
 
-class EmbeddingSnapshot(ApiModel, frozen=True):
+class EmbeddingSnapshot(ApiOutput, frozen=True):
     """The embedding model a KB was created with, copied from the config
     catalog. At startup the server compares it with the config and refuses to
     start if the entry changed or disappeared."""
@@ -33,13 +33,13 @@ class EmbeddingSnapshot(ApiModel, frozen=True):
     dimensions: int
 
 
-class FieldMapping(ApiModel, frozen=True):
+class FieldMapping(ApiOutput, frozen=True):
     vector_field: str = "embedding"
     text_field: str = "text"
     metadata_field: str = "metadata"
 
 
-class StorageConfiguration(ApiModel):
+class StorageConfiguration(ApiOutput):
     vector_store_id: str
     """Name of a `[vector_stores.*]` entry in the config."""
     index_name: str
@@ -56,7 +56,7 @@ class KnowledgeBaseStatus(StrEnum):
     FAILED = "FAILED"
 
 
-class KnowledgeBase(ApiModel):
+class KnowledgeBase(ApiOutput):
     id: KnowledgeBaseId
     name: str
     description: str | None = None
@@ -70,7 +70,7 @@ class KnowledgeBase(ApiModel):
     updated_at: datetime
 
 
-class S3Configuration(ApiModel):
+class S3Configuration(ApiOutput):
     type: Literal["S3"] = "S3"
     bucket: str
     inclusion_prefixes: list[str] = Field(default_factory=list)
@@ -90,7 +90,7 @@ class DataDeletionPolicy(StrEnum):
     """Keep them."""
 
 
-class DataSource(ApiModel):
+class DataSource(ApiOutput):
     id: DataSourceId
     knowledge_base_id: KnowledgeBaseId
     name: str
@@ -114,7 +114,7 @@ class DocumentStatus(StrEnum):
     NOT_FOUND = "NOT_FOUND"
 
 
-class Document(ApiModel):
+class Document(ApiOutput):
     id: DocumentId
     knowledge_base_id: KnowledgeBaseId
     data_source_id: DataSourceId
@@ -138,7 +138,7 @@ class IngestionJobStatus(StrEnum):
     STOPPED = "STOPPED"
 
 
-class IngestionJobStatistics(ApiModel):
+class IngestionJobStatistics(ApiOutput):
     """Same fields as Bedrock's `IngestionJobStatistics`."""
 
     number_of_documents_scanned: int = 0
@@ -150,7 +150,7 @@ class IngestionJobStatistics(ApiModel):
     number_of_documents_failed: int = 0
 
 
-class IngestionJob(ApiModel):
+class IngestionJob(ApiOutput):
     id: IngestionJobId
     knowledge_base_id: KnowledgeBaseId
     data_source_id: DataSourceId

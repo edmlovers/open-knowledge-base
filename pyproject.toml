@@ -82,6 +82,9 @@ ignore = [
 "src/okb/cli.py" = ["T20"]
 "tests/**" = ["S101", "PLR2004", "FBT"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["okb", "tests"]
+
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
@@ -112,7 +115,9 @@ plugins = ["pydantic.mypy"]
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
-warn_required_dynamic_aliases = true
+# ApiModel accepts only generated camelCase aliases, which the plugin cannot type;
+# such wire models are built with model_validate.
+warn_required_dynamic_aliases = false
 
 # ----------------------------------------------------------------- pytest --
 
@@ -125,6 +130,8 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 source = ["okb"]
 branch = true
+# Also measure the `okb` processes started by tests (tests/server/test_serve.py).
+patch = ["subprocess"]
 
 [tool.coverage.report]
 fail_under = 95
@@ -132,7 +139,7 @@ show_missing = true
 skip_covered = true
 exclude_also = [
     "if TYPE_CHECKING:",
-    "\\.\\.\\.",
+    "^\\s*\\.\\.\\.\\s*$",  # a bare `...` body (Protocol methods)
     "raise NotImplementedError",
 ]
 

@@ -12,7 +12,7 @@ from typing import override
 import okb
 from okb.config import AppConfig
 from okb.core.errors import OkbError
-from okb.server import openapi_json, serve
+from okb.server import create_app, openapi_json, serve
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -26,43 +26,60 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = AppConfig.load(args.config)
+        match args.command:
+            case "check-config":
+                # Building the app runs the composition root's checks too.
+                create_app(config)
+                print(
+                    f"{args.config}: ok ({len(config.embedding_models)} embedding models, "
+                    f"{len(config.rerank_models)} rerank models, "
+                    f"{len(config.vector_stores)} vector stores)"
+                )
+            case "serve":
+                serve(config)
     except OkbError as e:
-        print(f"error: loading {args.config}: {e}", file=sys.stderr)
+        print(f"error: {args.config}: {e}", file=sys.stderr)
         return 1
-
-    match args.command:
-        case "check-config":
-            print(
-                f"{args.config}: ok ({len(config.embedding_models)} embedding models, "
-                f"{len(config.rerank_models)} rerank models, "
-                f"{len(config.vector_stores)} vector stores)"
-            )
-        case "serve":
-            serve(config)
     return 0
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="okb", description="Open-source knowledge base server")
+    parser = argparse.ArgumentParser(
+        prog="okb",
+        description="Open-source knowledge base server",
+        parents=[_common_options(defaults=True)],
+    )
     parser.add_argument("--version", action="version", version=f"okb {okb.__version__}")
-    parser.add_argument(
+    # The common options are accepted after the command too (`okb serve -c x.toml`).
+    # There they default to SUPPRESS so they do not overwrite a value given before it.
+    common = _common_options(defaults=False)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands.add_parser("serve", parents=[common], help="run the HTTP server")
+    commands.add_parser(
+        "check-config", parents=[common], help="validate the configuration file and exit"
+    )
+    commands.add_parser(
+        "openapi", parents=[common], help="print the OpenAPI document of the control plane"
+    )
+    return parser
+
+
+def _common_options(*, defaults: bool) -> argparse.ArgumentParser:
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument(
         "-c",
         "--config",
         type=Path,
-        default=Path(os.environ.get("OKB_CONFIG", "okb.toml")),
+        default=Path(os.environ.get("OKB_CONFIG", "okb.toml")) if defaults else argparse.SUPPRESS,
         help="path to the configuration file (env: OKB_CONFIG, default: okb.toml)",
     )
-    parser.add_argument(
+    options.add_argument(
         "--log-json",
         action="store_true",
-        default=_env_flag("OKB_LOG_JSON"),
+        default=_env_flag("OKB_LOG_JSON") if defaults else argparse.SUPPRESS,
         help="log as JSON instead of human-readable text (env: OKB_LOG_JSON)",
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    commands.add_parser("serve", help="run the HTTP server")
-    commands.add_parser("check-config", help="validate the configuration file and exit")
-    commands.add_parser("openapi", help="print the OpenAPI document of the control plane")
-    return parser
+    return options
 
 
 def _env_flag(name: str) -> bool:
@@ -84,12 +101,22 @@ class _JsonFormatter(logging.Formatter):
 
 
 def _init_logging(*, json_output: bool) -> None:
-    """Level from `OKB_LOG` (`debug`, `info`, ...), `info` by default."""
+    """Level from `OKB_LOG` (`debug`, `info`, `warning`, ...), `info` by default.
+
+    An unknown value falls back to `info` with a warning rather than failing.
+    """
     handler = logging.StreamHandler()
     handler.setFormatter(
         _JsonFormatter()
         if json_output
         else logging.Formatter("%(asctime)s %(levelname)-5s %(name)s: %(message)s")
     )
-    level = os.environ.get("OKB_LOG", "info").upper()
-    logging.basicConfig(level=level, handlers=[handler], force=True)
+    requested = os.environ.get("OKB_LOG", "info")
+    level = logging.getLevelNamesMapping().get(requested.upper())
+    logging.basicConfig(level=level or logging.INFO, handlers=[handler], force=True)
+    if level is None:
+        logging.getLogger(__name__).warning(
+            "unknown OKB_LOG level %r, using info; expected one of: %s",
+            requested,
+            "debug, info, warning, error, critical",
+        )

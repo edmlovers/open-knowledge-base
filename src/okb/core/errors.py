@@ -5,8 +5,10 @@ a retryable error is retried with backoff, a permanent one marks the
 document `FAILED` without retrying.
 """
 
+from collections.abc import Callable
 from datetime import timedelta
-from typing import override
+from functools import partial
+from typing import Any, override
 
 
 class OkbError(Exception):
@@ -75,6 +77,14 @@ class ProviderError(OkbError):
     def retry_after(self) -> timedelta | None:
         return self._retry_after
 
+    @override
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[str]]:
+        # The default rebuilds with positional args only, losing the keywords.
+        return (
+            partial(type(self), retryable=self._retryable, retry_after=self._retry_after),
+            (self.message,),
+        )
+
 
 class StorageError(OkbError):
     """The vector store or the app database failed."""
@@ -89,6 +99,10 @@ class StorageError(OkbError):
     @override
     def retryable(self) -> bool:
         return self._retryable
+
+    @override
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[str]]:
+        return (partial(type(self), retryable=self._retryable), (self.message,))
 
 
 class ParseError(OkbError):

@@ -13,3 +13,4 @@ node_modules/
 .coverage
 htmlcov/
 coverage.xml
+ui/openapi.json.tmp

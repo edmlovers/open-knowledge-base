@@ -13,6 +13,8 @@ services. Routes:
 
 import json
 import logging
+import signal
+import threading
 from typing import Any
 
 import uvicorn
@@ -83,5 +85,19 @@ def serve(config: AppConfig) -> None:
     logger instead of installing their own handlers.
     """
     app = create_app(config)
+    _treat_stop_signals_as_handled()
     log.info("okb listening on %s", config.server.bind)
     uvicorn.run(app, host=config.server.host, port=config.server.port, log_config=None)
+
+
+def _treat_stop_signals_as_handled() -> None:
+    """Makes a graceful stop on SIGTERM / Ctrl-C exit with status 0.
+
+    After shutting down, uvicorn restores the previous signal handlers and
+    re-raises the signal. With the default handlers that kills the process
+    (status 143 for SIGTERM); with these no-op ones `serve` simply returns.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda _signum, _frame: None)

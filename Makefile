@@ -27,7 +27,7 @@ test:
 	uv run pytest --cov
 
 openapi:  ## Regenerate ui/openapi.json from the server code
-	uv run okb openapi > ui/openapi.json
+	uv run okb openapi > ui/openapi.json.tmp && mv ui/openapi.json.tmp ui/openapi.json
 
 check: lint typecheck arch deps test
 

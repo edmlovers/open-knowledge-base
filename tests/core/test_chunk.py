@@ -1,4 +1,5 @@
-from pydantic import TypeAdapter
+import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from okb.core.chunk import (
     ChunkingConfiguration,
@@ -20,3 +21,8 @@ def test_chunking_config_matches_bedrock_json() -> None:
 
     none = adapter.validate_python({"chunkingStrategy": "NONE"})
     assert none == NoChunkingConfiguration()
+
+
+def test_rejects_python_field_names() -> None:
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"chunking_strategy": "NONE"})
