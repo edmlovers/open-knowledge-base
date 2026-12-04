@@ -1,6 +1,7 @@
 """`KnowledgeBaseRepository` on the app database."""
 
 import builtins
+from datetime import UTC
 from typing import Any
 
 import psycopg
@@ -120,8 +121,9 @@ def _from_row(row: _Row) -> KnowledgeBase:
             ),
             default_search_type=SearchType(row["default_search_type"]),
             status=KnowledgeBaseStatus(row["status"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
+            # The session time zone is the database's; the API speaks UTC.
+            created_at=row["created_at"].astimezone(UTC),
+            updated_at=row["updated_at"].astimezone(UTC),
         )
     except (KeyError, ValueError) as e:
         raise InternalError(f"bad knowledge_bases row: {e}") from e

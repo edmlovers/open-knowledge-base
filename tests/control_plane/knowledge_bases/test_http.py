@@ -238,3 +238,14 @@ def test_storage_failures_do_not_leak_details(client: TestClient, env: dict[str,
         conn.execute("ALTER TABLE knowledge_bases RENAME TO gone")
     res = client.get("/v1/knowledge-bases")
     assert (res.status_code, res.json()) == (503, {"message": "Service Unavailable"})
+
+
+def test_timestamps_are_utc_whatever_the_database_time_zone(
+    config: AppConfig, env: dict[str, str], client: TestClient
+) -> None:
+    database = env["APP_DATABASE_URL"].rsplit("/", 1)[1]
+    with psycopg.connect(env["APP_DATABASE_URL"], autocommit=True) as conn:
+        conn.execute(f"ALTER DATABASE \"{database}\" SET timezone = 'Asia/Ho_Chi_Minh'")
+    created = client.post("/v1/knowledge-bases", json=body()).json()
+    with TestClient(create_app(config, env)) as fresh:  # new connections, new time zone
+        assert fresh.get(f"/v1/knowledge-bases/{created['knowledgeBaseId']}").json() == created

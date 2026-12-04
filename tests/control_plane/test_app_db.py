@@ -3,7 +3,7 @@ import psycopg
 # ruff: noqa: S608 (the table name is a constant)
 import pytest
 
-from okb.control_plane.app_db import MIGRATIONS_TABLE, AppDb, migrations
+from okb.control_plane.app_db import MIGRATIONS_TABLE, AppDb, Migration, migrations
 from okb.core.errors import ConfigError, StorageError
 
 
@@ -85,3 +85,22 @@ async def test_an_unreachable_database_is_a_storage_error() -> None:
     db = AppDb("postgresql://okb@127.0.0.1:1/x")
     with pytest.raises(StorageError, match="app database"):
         await db.open()
+
+
+async def test_each_migration_commits_on_its_own(
+    app_db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = Migration(9998, "broken", "SELECT nope")
+    monkeypatch.setattr("okb.control_plane.app_db.migrations", lambda: [*migrations_before, broken])
+    db = await opened(app_db_url)
+    try:
+        with pytest.raises(StorageError, match='column "nope" does not exist'):
+            await db.migrate()
+        with psycopg.connect(app_db_url) as conn:
+            versions = [v for (v,) in conn.execute(f"SELECT version FROM {MIGRATIONS_TABLE}")]
+        assert versions == [m.version for m in migrations_before]
+    finally:
+        await db.close()
+
+
+migrations_before = migrations()

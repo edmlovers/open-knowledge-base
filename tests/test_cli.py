@@ -76,10 +76,13 @@ def test_check_config_runs_the_wiring_checks(
 
 
 def test_migrate_needs_the_app_database_url(
-    repo_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.delenv("APP_DATABASE_URL", raising=False)
-    monkeypatch.chdir(repo_root / "ui")  # no .env there
+    monkeypatch.chdir(tmp_path)  # no .env here
     assert main(["-c", str(repo_root / "okb.example.toml"), "migrate"]) == 1
     assert "environment variable APP_DATABASE_URL is not set" in capsys.readouterr().err
 

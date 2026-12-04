@@ -49,6 +49,7 @@ class AppDb:
     """A connection pool to the app database. Nothing connects before `open()`."""
 
     def __init__(self, url: str, *, max_size: int = 10) -> None:
+        self._url = url
         self.pool = AsyncConnectionPool(url, min_size=1, max_size=max_size, open=False)
 
     async def open(self) -> None:
@@ -63,9 +64,14 @@ class AppDb:
 
     async def migrate(self) -> int:
         """Applies the pending migrations, each in its own transaction. Returns how
-        many were applied. Fails on the checks `check_migrations` makes."""
+        many were applied. Fails on the checks `check_migrations` makes.
+
+        Uses its own autocommit connection, so each `transaction()` below is a
+        real transaction rather than a savepoint in a shared one, and a failing
+        migration leaves the ones before it applied.
+        """
         try:
-            async with self.pool.connection() as conn:
+            async with await psycopg.AsyncConnection.connect(self._url, autocommit=True) as conn:
                 await conn.execute("SELECT pg_advisory_lock(%s)", (_LOCK_ID,))
                 try:
                     await conn.execute(
