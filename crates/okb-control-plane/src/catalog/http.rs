@@ -7,17 +7,17 @@
 
 use axum::Json;
 use axum::extract::State;
-use okb_core::config::{AppConfig, VectorStoreConfig};
 use serde::Serialize;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::AppState;
+use crate::ControlPlane;
+use crate::catalog::Catalog;
 
 pub const TAG: &str = "catalog";
 
-pub fn router() -> OpenApiRouter<AppState> {
+pub fn router() -> OpenApiRouter<ControlPlane> {
     OpenApiRouter::new()
         .routes(routes!(list_embedding_models))
         .routes(routes!(list_rerank_models))
@@ -79,8 +79,8 @@ pub struct VectorStoreList {
     operation_id = "listEmbeddingModels",
     responses((status = OK, description = "The declared embedding models", body = EmbeddingModelList))
 )]
-async fn list_embedding_models(State(state): State<AppState>) -> Json<EmbeddingModelList> {
-    Json(embedding_models(&state.config))
+async fn list_embedding_models(State(cp): State<ControlPlane>) -> Json<EmbeddingModelList> {
+    Json(embedding_models(&cp.catalog))
 }
 
 /// Lists the rerank models a retrieval can use.
@@ -91,8 +91,8 @@ async fn list_embedding_models(State(state): State<AppState>) -> Json<EmbeddingM
     operation_id = "listRerankModels",
     responses((status = OK, description = "The declared rerank models", body = RerankModelList))
 )]
-async fn list_rerank_models(State(state): State<AppState>) -> Json<RerankModelList> {
-    Json(rerank_models(&state.config))
+async fn list_rerank_models(State(cp): State<ControlPlane>) -> Json<RerankModelList> {
+    Json(rerank_models(&cp.catalog))
 }
 
 /// Lists the vector stores a knowledge base can live in.
@@ -103,58 +103,47 @@ async fn list_rerank_models(State(state): State<AppState>) -> Json<RerankModelLi
     operation_id = "listVectorStores",
     responses((status = OK, description = "The declared vector stores", body = VectorStoreList))
 )]
-async fn list_vector_stores(State(state): State<AppState>) -> Json<VectorStoreList> {
-    Json(vector_stores(&state.config))
+async fn list_vector_stores(State(cp): State<ControlPlane>) -> Json<VectorStoreList> {
+    Json(vector_stores(&cp.catalog))
 }
 
-fn embedding_models(config: &AppConfig) -> EmbeddingModelList {
-    let items = config
-        .embedding_models
+fn embedding_models(catalog: &Catalog) -> EmbeddingModelList {
+    let items = catalog
+        .embedding_models()
         .iter()
         .map(|m| EmbeddingModel {
             id: m.id.clone(),
-            display_name: display_name(m.display_name.as_deref(), &m.id),
+            display_name: m.display_name.clone(),
             dimensions: m.dimensions,
         })
         .collect();
     EmbeddingModelList { items }
 }
 
-fn rerank_models(config: &AppConfig) -> RerankModelList {
-    let items = config
-        .rerank_models
+fn rerank_models(catalog: &Catalog) -> RerankModelList {
+    let items = catalog
+        .rerank_models()
         .iter()
         .map(|m| RerankModel {
             id: m.id.clone(),
-            display_name: display_name(m.display_name.as_deref(), &m.id),
+            display_name: m.display_name.clone(),
         })
         .collect();
     RerankModelList { items }
 }
 
-fn vector_stores(config: &AppConfig) -> VectorStoreList {
-    let items = config
-        .vector_stores
+fn vector_stores(catalog: &Catalog) -> VectorStoreList {
+    let items = catalog
+        .vector_stores()
         .iter()
-        .map(|(id, store)| match store {
-            VectorStoreConfig::Pgvector {
-                display_name: d, ..
-            } => {
-                let caps = okb_vector_pgvector::capabilities();
-                VectorStore {
-                    id: id.clone(),
-                    display_name: display_name(d.as_deref(), id),
-                    kind: "pgvector".to_owned(),
-                    capabilities: VectorStoreCapabilities {
-                        hybrid_search: caps.hybrid_search,
-                    },
-                }
-            }
+        .map(|s| VectorStore {
+            id: s.id.clone(),
+            display_name: s.display_name.clone(),
+            kind: s.kind.to_owned(),
+            capabilities: VectorStoreCapabilities {
+                hybrid_search: s.store.capabilities().hybrid_search,
+            },
         })
         .collect();
     VectorStoreList { items }
-}
-
-fn display_name(declared: Option<&str>, id: &str) -> String {
-    declared.unwrap_or(id).to_owned()
 }

@@ -5,11 +5,11 @@
 
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
-use okb_core::config::{AppConfig, VectorStoreConfig};
+use okb_core::config::AppConfig;
 use okb_core::ids::KnowledgeBaseId;
 use okb_core::model::FieldMapping;
 use okb_core::vector::{IndexRef, IndexSpec, VectorStore};
-use okb_vector_pgvector::PgVectorStore;
+use okb_server::bootstrap::{self, process_env};
 
 #[derive(Subcommand)]
 pub enum VectorTableCommand {
@@ -68,24 +68,18 @@ pub async fn run(config: &AppConfig, command: VectorTableCommand) -> anyhow::Res
         (None, None) => bail!("give --embedding-model or --dimensions"),
     };
 
-    let (store_id, store) = match &args.store {
-        Some(id) => (
-            id.as_str(),
-            config
-                .vector_stores
-                .get(id)
-                .with_context(|| format!("unknown vector store {id:?}"))?,
-        ),
+    let store_id = match &args.store {
+        Some(id) if config.vector_stores.contains_key(id) => id.as_str(),
+        Some(id) => bail!("unknown vector store {id:?}"),
         None => {
-            let mut stores = config.vector_stores.iter();
+            let mut stores = config.vector_stores.keys();
             match (stores.next(), stores.next()) {
-                (Some((id, store)), None) => (id.as_str(), store),
+                (Some(id), None) => id.as_str(),
                 (None, _) => bail!("the config declares no vector store"),
                 _ => bail!("the config declares several vector stores; choose one with --store"),
             }
         }
     };
-    let VectorStoreConfig::Pgvector { url_env, .. } = store;
 
     let spec = IndexSpec {
         index: IndexRef {
@@ -119,13 +113,7 @@ pub async fn run(config: &AppConfig, command: VectorTableCommand) -> anyhow::Res
         return Ok(());
     }
 
-    let url = std::env::var(url_env)
-        .ok()
-        .filter(|u| !u.is_empty())
-        .with_context(|| {
-            format!("environment variable {url_env} is not set (vector store {store_id:?})")
-        })?;
-    let store = PgVectorStore::connect_lazy(&url)?;
+    let store = bootstrap::pgvector_store(config, store_id, &process_env)?;
     store
         .create_table(&spec)
         .await

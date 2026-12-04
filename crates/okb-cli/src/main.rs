@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use okb_app_db::AppDb;
+use okb_control_plane::AppDb;
 use okb_core::config::AppConfig;
-use okb_server::AppState;
+use okb_server::bootstrap::{self, process_env};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -73,8 +73,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Migrate => {
-            let env = |name: &str| std::env::var(name).ok();
-            let url = okb_server::app_db_url(&config, &env)?;
+            let url = bootstrap::app_db_url(&config, &process_env)?;
             let db = AppDb::connect(&url)
                 .await
                 .context("connecting to the app database")?;
@@ -84,8 +83,11 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::VectorTable(command) => vector_table::run(&config, command).await,
         Command::Serve => {
-            let state = AppState::from_env(config).await?;
-            okb_server::serve(state).await.context("server failed")
+            let db = bootstrap::app_db(&config, &process_env).await?;
+            let control_plane = bootstrap::control_plane(&config, &db, &process_env)?;
+            okb_server::serve(config.server.bind, okb_server::router(control_plane))
+                .await
+                .context("server failed")
         }
     }
 }

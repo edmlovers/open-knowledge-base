@@ -1,6 +1,8 @@
 //! Knowledge base endpoints against a real Postgres + pgvector (testcontainers)
 //! and a stub OpenAI-compatible embedding server.
 
+mod common;
+
 use std::time::Duration;
 
 use okb_core::ids::KnowledgeBaseId;
@@ -12,9 +14,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use okb_app_db::AppDb;
+use okb_control_plane::knowledge_bases::KnowledgeBaseRepository;
+use okb_control_plane::{AppDb, router};
 use okb_core::config::AppConfig;
-use okb_server::{AppState, router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -134,10 +136,10 @@ async fn harness(migrate: bool) -> Harness {
     .expect("config");
     let vector_url = url("okb_vectors");
     let env = move |name: &str| (name == "VECTOR_DATABASE_URL").then(|| vector_url.clone());
-    let state = AppState::new(config, db.clone(), &env).expect("state");
+    let control_plane = common::control_plane(&config, &db, &env);
     Harness {
         _container: container,
-        app: router(state),
+        app: router(control_plane),
         vectors,
         db,
     }
@@ -277,7 +279,8 @@ async fn creates_lists_and_gets_a_knowledge_base() {
 
     // The snapshot of the model is stored, and the database refuses changes.
     let stored =
-        h.db.get_knowledge_base(KnowledgeBaseId(id.parse().expect("uuid")))
+        h.db.knowledge_bases()
+            .get(KnowledgeBaseId(id.parse().expect("uuid")))
             .await
             .expect("get")
             .expect("exists");

@@ -1,42 +1,29 @@
-//! Knowledge base endpoints: create, list, get.
-//!
-//! The request is shaped after Bedrock's `CreateKnowledgeBase`, with catalog
-//! ids in place of ARNs and no IAM (ADR 0001). The embedding model and the
-//! storage are fixed at creation; nothing here changes them afterwards.
-//!
-//! As with Bedrock's own vector stores, the user creates the table first
-//! (`okb vector-table sql` prints the recommended schema) and names it here.
-//! Creation checks everything, then writes the record once: nothing is
-//! created in the vector store, so there is nothing to undo.
+//! The knowledge base endpoints. The request is shaped after Bedrock's
+//! `CreateKnowledgeBase`, with catalog ids in place of ARNs and no IAM
+//! (ADR 0001).
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, SubsecRound, Utc};
-use okb_core::embedding::InputType;
+use chrono::{DateTime, Utc};
+use okb_core::Error;
 use okb_core::ids::KnowledgeBaseId;
-use okb_core::model::{
-    self, EmbeddingSnapshot, FieldMapping as CoreFieldMapping, KnowledgeBaseStatus as CoreStatus,
-};
-use okb_core::vector::{IndexRef, IndexSpec, SearchType as CoreSearchType};
-use okb_core::{Error, Result};
+use okb_core::model::{self, FieldMapping as CoreFieldMapping, KnowledgeBaseStatus as CoreStatus};
+use okb_core::vector::SearchType as CoreSearchType;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use crate::AppState;
-use crate::error::{ApiError, ErrorBody};
+use super::CreateKnowledgeBase;
+use crate::ControlPlane;
+use crate::http::error::{ApiError, ErrorBody};
 
 pub const TAG: &str = "knowledge-bases";
 
-/// Embedded once at creation to confirm the model returns vectors of the
-/// declared size.
-const DIMENSION_PROBE: &str = "okb dimension check";
-
-pub fn router() -> OpenApiRouter<AppState> {
+pub fn router() -> OpenApiRouter<ControlPlane> {
     OpenApiRouter::new()
         .routes(routes!(create_knowledge_base, list_knowledge_bases))
         .routes(routes!(get_knowledge_base))
@@ -88,6 +75,23 @@ pub struct CreateStorageConfiguration {
     /// the schema `okb vector-table sql` prints.
     #[serde(default)]
     pub field_mapping: FieldMapping,
+}
+
+impl From<CreateKnowledgeBaseRequest> for CreateKnowledgeBase {
+    fn from(r: CreateKnowledgeBaseRequest) -> Self {
+        Self {
+            name: r.name,
+            description: r.description,
+            embedding_model_id: r
+                .knowledge_base_configuration
+                .vector_knowledge_base_configuration
+                .embedding_model_id,
+            vector_store_id: r.storage_configuration.vector_store_id,
+            table_name: r.storage_configuration.table_name,
+            field_mapping: r.storage_configuration.field_mapping.into(),
+            default_search_type: r.default_search_type.map(Into::into),
+        }
+    }
 }
 
 // ----------------------------------------------------------------- response --
@@ -269,11 +273,11 @@ impl From<model::KnowledgeBase> for KnowledgeBase {
     )
 )]
 async fn create_knowledge_base(
-    State(state): State<AppState>,
+    State(cp): State<ControlPlane>,
     request: Result<Json<CreateKnowledgeBaseRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<KnowledgeBase>), ApiError> {
     let Json(request) = request?;
-    let kb = create(&state, request).await?;
+    let kb = cp.knowledge_bases.create(request.into()).await?;
     Ok((StatusCode::CREATED, Json(kb.into())))
 }
 
@@ -286,11 +290,11 @@ async fn create_knowledge_base(
     responses((status = OK, description = "The knowledge bases", body = KnowledgeBaseList))
 )]
 async fn list_knowledge_bases(
-    State(state): State<AppState>,
+    State(cp): State<ControlPlane>,
 ) -> Result<Json<KnowledgeBaseList>, ApiError> {
-    let items = state
-        .db
-        .list_knowledge_bases()
+    let items = cp
+        .knowledge_bases
+        .list()
         .await?
         .into_iter()
         .map(Into::into)
@@ -311,124 +315,13 @@ async fn list_knowledge_bases(
     )
 )]
 async fn get_knowledge_base(
-    State(state): State<AppState>,
+    State(cp): State<ControlPlane>,
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<KnowledgeBase>, ApiError> {
     // Something that is not a knowledge base id names no knowledge base.
     let Ok(Path(id)) = id else {
         return Err(Error::NotFound("knowledge base".into()).into());
     };
-    let id = KnowledgeBaseId(id);
-    let kb = state
-        .db
-        .get_knowledge_base(id)
-        .await?
-        .ok_or_else(|| Error::NotFound(format!("knowledge base {id}")))?;
+    let kb = cp.knowledge_bases.get(KnowledgeBaseId(id)).await?;
     Ok(Json(kb.into()))
-}
-
-// ------------------------------------------------------------------- logic --
-
-async fn create(
-    state: &AppState,
-    request: CreateKnowledgeBaseRequest,
-) -> Result<model::KnowledgeBase> {
-    let name = request.name;
-    model::KnowledgeBase::validate_name(&name)?;
-    let description = request.description.filter(|d| !d.trim().is_empty());
-    if let Some(d) = &description {
-        model::KnowledgeBase::validate_description(d)?;
-    }
-
-    let model_id = request
-        .knowledge_base_configuration
-        .vector_knowledge_base_configuration
-        .embedding_model_id;
-    let entry = state
-        .config
-        .embedding_model(&model_id)
-        .ok_or_else(|| Error::InvalidInput(format!("unknown embedding model {model_id:?}")))?;
-    let embedder = state.embedding_models.get(&model_id).ok_or_else(|| {
-        Error::Unsupported(format!(
-            "embedding model {model_id:?} uses a provider this server cannot call yet"
-        ))
-    })?;
-
-    let store_id = request.storage_configuration.vector_store_id;
-    let store = state
-        .vector_stores
-        .get(&store_id)
-        .ok_or_else(|| Error::InvalidInput(format!("unknown vector store {store_id:?}")))?;
-
-    let search_type: CoreSearchType = request
-        .default_search_type
-        .map_or_else(Default::default, Into::into);
-    if search_type == CoreSearchType::Hybrid && !store.capabilities().hybrid_search {
-        return Err(Error::InvalidInput(format!(
-            "vector store {store_id:?} does not support hybrid search"
-        )));
-    }
-
-    let storage = model::StorageConfiguration {
-        vector_store_id: store_id,
-        index_name: request.storage_configuration.table_name,
-        field_mapping: request.storage_configuration.field_mapping.into(),
-    };
-    let id = KnowledgeBaseId::new();
-    store
-        .check_index(&IndexSpec {
-            index: IndexRef {
-                knowledge_base_id: id,
-                index_name: storage.index_name.clone(),
-                field_mapping: storage.field_mapping.clone(),
-            },
-            dimensions: entry.dimensions,
-        })
-        .await?;
-    check_dimensions(embedder.as_ref(), &model_id, entry.dimensions).await?;
-
-    // Everything is checked; this is the only write, so a request cancelled
-    // at any point leaves either nothing or a complete knowledge base.
-    // Postgres keeps microseconds; match it so the response equals a later GET.
-    let now = Utc::now().trunc_subsecs(6);
-    let kb = model::KnowledgeBase {
-        id,
-        name,
-        description,
-        embedding: EmbeddingSnapshot {
-            model_id,
-            model: entry.model.clone(),
-            dimensions: entry.dimensions,
-        },
-        storage,
-        default_search_type: search_type,
-        status: CoreStatus::Active,
-        created_at: now,
-        updated_at: now,
-    };
-    state.db.insert_knowledge_base(&kb).await?;
-    tracing::info!(%id, name = kb.name, table = kb.storage.index_name, "knowledge base created");
-    Ok(kb)
-}
-
-async fn check_dimensions(
-    embedder: &dyn okb_core::embedding::EmbeddingProvider,
-    model_id: &str,
-    declared: u32,
-) -> Result<()> {
-    let vectors = embedder
-        .embed(InputType::Document, &[DIMENSION_PROBE.to_owned()])
-        .await?;
-    let got = vectors.first().map(Vec::len);
-    if got == Some(declared as usize) {
-        return Ok(());
-    }
-    let got = got.map_or_else(
-        || "no vector".to_owned(),
-        |n| format!("vectors of {n} dimensions"),
-    );
-    Err(Error::InvalidInput(format!(
-        "embedding model {model_id:?} returned {got}, but the catalog declares {declared}; \
-         ask the admin to fix the model entry in the config file"
-    )))
 }

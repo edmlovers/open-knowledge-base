@@ -1539,29 +1539,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "okb-app-db"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "okb-core",
- "sqlx",
- "uuid",
-]
-
-[[package]]
 name = "okb-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "dotenvy",
- "okb-app-db",
+ "okb-control-plane",
  "okb-core",
  "okb-server",
  "okb-vector-pgvector",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "okb-control-plane"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "okb-core",
+ "okb-providers",
+ "okb-vector-pgvector",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
 ]
 
 [[package]]
@@ -1610,21 +1623,13 @@ name = "okb-server"
 version = "0.1.0"
 dependencies = [
  "axum",
- "chrono",
- "okb-app-db",
+ "okb-control-plane",
  "okb-core",
  "okb-providers",
  "okb-vector-pgvector",
- "serde",
- "serde_json",
- "sqlx",
- "testcontainers",
  "tokio",
  "tower",
  "tracing",
- "utoipa",
- "utoipa-axum",
- "uuid",
 ]
 
 [[package]]

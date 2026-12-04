@@ -172,20 +172,22 @@ After the first release, in rough order of priority:
 
 ```
 crates/
-  okb-core              domain types and extension traits
-  okb-app-db            app database: migrations, knowledge bases and their state
+  okb-core              domain types and the ports adapters implement
+  okb-control-plane     knowledge bases, catalog: use cases, REST API, app database
   okb-providers         embedding and rerank providers
   okb-vector-pgvector   pgvector vector store
   okb-source-s3         S3 data source
   okb-parsers           built-in document parsers
   okb-ingest            ingestion pipeline
   okb-query             retrieval: hybrid search, reranking, filters
-  okb-server            HTTP server: control plane, data plane, web UI
+  okb-server            builds the adapters from the config and serves everything
   okb-cli               the `okb` binary
 ui/                     web UI (Vue 3, Naive UI)
 ```
 
 Each adapter is its own crate behind a trait in `okb-core`, so a new provider, vector store, data source or parser does not touch the core.
+
+Dependencies point inwards. `okb-core` does no I/O. `okb-control-plane` is split per feature into use cases (`service.rs`), the ports they store through (`repository.rs`) and the adapters around them (`http.rs`, `postgres.rs`). Use cases know neither HTTP nor SQL and are unit-tested with fakes, without Docker. Only `okb-server` decides which adapter implements which port. `crates/okb-control-plane/tests/architecture.rs` checks these rules.
 
 ## Contributing
 

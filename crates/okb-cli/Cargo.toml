@@ -11,7 +11,7 @@ name = "okb"
 path = "src/main.rs"
 
 [dependencies]
-okb-app-db.workspace = true
+okb-control-plane.workspace = true
 okb-core.workspace = true
 okb-server.workspace = true
 okb-vector-pgvector.workspace = true

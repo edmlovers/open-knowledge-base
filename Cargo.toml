@@ -10,7 +10,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 # internal
-okb-app-db = { path = "crates/okb-app-db" }
+okb-control-plane = { path = "crates/okb-control-plane" }
 okb-core = { path = "crates/okb-core" }
 okb-providers = { path = "crates/okb-providers" }
 okb-server = { path = "crates/okb-server" }
