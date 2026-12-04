@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from okb.core.errors import InvalidInputError, NotFoundError
+from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
 from okb.core.model import (
     DataDeletionPolicy,
@@ -94,7 +94,7 @@ class DataSourceService:
         await self._writable_knowledge_base(kb_id)
         current = await self._existing(kb_id, ds_id)
         if current.status is not DataSourceStatus.AVAILABLE:
-            raise InvalidInputError(f"data source {ds_id} is being deleted")
+            raise ConflictError(f"data source {ds_id} is being deleted")
         if settings.configuration != current.configuration:
             await self._source_access.check(settings.configuration)
         updated = current.model_copy(update={**_fields(settings), "updated_at": self._clock()})

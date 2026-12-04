@@ -9,6 +9,7 @@ Planned (sync): list by prefix page by page, the ETag as the document version,
 Bedrock-style `<key>.metadata.json` sidecars.
 """
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -90,9 +91,18 @@ class S3Access:
     """`SourceAccess` for S3 data sources."""
 
     def __init__(
-        self, connections: Mapping[str, S3Connection], *, timeout_seconds: float = 5
+        self,
+        connections: Mapping[str, S3Connection],
+        *,
+        timeout_seconds: float = 5,
+        deadline_seconds: float = 15,
     ) -> None:
+        """`timeout_seconds` bounds each connect and read; `deadline_seconds`
+        the whole check, across prefixes and retries."""
         self._connections = dict(connections)
+        self._deadline = deadline_seconds
+        # One session: creating one loads botocore's models, which blocks.
+        self._session = get_session()
         self._config = AioConfig(
             connect_timeout=timeout_seconds,
             read_timeout=timeout_seconds,
@@ -120,7 +130,7 @@ class S3Access:
         connection = self._connection(s3.connection_id)
         where = f"bucket {s3.bucket_name!r} on S3 connection {connection.id!r}"
         try:
-            async with self._client(connection) as client:
+            async with asyncio.timeout(self._deadline), self._client(connection) as client:
                 for prefix in s3.inclusion_prefixes or [""]:
                     await client.list_objects_v2(Bucket=s3.bucket_name, Prefix=prefix, MaxKeys=1)
         except ClientError as e:
@@ -130,6 +140,9 @@ class S3Access:
                 f"S3 connection {connection.id!r} has no credentials; ask the admin to "
                 "configure them"
             ) from None
+        except TimeoutError:
+            log.warning("S3 connection %r: checking %s timed out", connection.id, where)
+            raise InvalidInputError(f"cannot reach {where}") from None
         except BotoCoreError as e:
             log.warning("S3 connection %r: cannot reach %s: %s", connection.id, where, e)
             raise InvalidInputError(f"cannot reach {where}") from None
@@ -156,7 +169,7 @@ class S3Access:
             # MinIO and most S3-compatible services want bucket-in-path URLs.
             config = config.merge(AioConfig(s3={"addressing_style": "path"}))
         creds = connection.credentials
-        return get_session().create_client(
+        return self._session.create_client(
             "s3",
             endpoint_url=connection.endpoint_url,
             region_name=connection.region,

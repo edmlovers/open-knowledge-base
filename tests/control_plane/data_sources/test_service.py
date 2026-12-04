@@ -266,7 +266,7 @@ async def test_a_data_source_being_deleted_cannot_change(
 ) -> None:
     ds = await service.create(KB.id, settings())
     repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETING})
-    with pytest.raises(InvalidInputError, match="being deleted"):
+    with pytest.raises(ConflictError, match="being deleted"):
         await service.update(KB.id, ds.id, settings())
 
 

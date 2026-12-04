@@ -1,5 +1,6 @@
 """The S3 access check against AWS Emulator, which checks signatures like S3."""
 
+import asyncio
 import socket
 from typing import Any
 
@@ -104,6 +105,25 @@ async def test_maps_other_s3_errors(
     with pytest.raises(InvalidInputError) as raised:
         await s3.check(configuration("docs", "aws"))
     assert raised.value.message.startswith(message)
+
+
+async def test_a_check_that_takes_too_long_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Client:
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            pass
+
+        async def list_objects_v2(self, **_: object) -> None:
+            await asyncio.sleep(10)
+
+    connection = S3Connection.from_config("slow", S3ConnectionConfig(), {})
+    s3 = S3Access({"slow": connection}, deadline_seconds=0.05)
+    monkeypatch.setattr(s3, "_client", lambda _connection: Client())
+    with pytest.raises(InvalidInputError) as raised:
+        await s3.check(configuration("docs", "slow"))
+    assert raised.value.message == "cannot reach bucket 'docs' on S3 connection 'slow'"
 
 
 def test_reads_the_connection_from_config_and_environment() -> None:

@@ -389,7 +389,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name",
+            "description": "The knowledge base already has a data source of that name, or the data source is being deleted",
             "content": {
               "application/json": {
                 "schema": {

@@ -170,7 +170,13 @@ async def get_data_source(
     responses=error_responses(
         _INVALID,
         (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
-        (HTTPStatus.CONFLICT, "The knowledge base already has a data source of that name"),
+        (
+            HTTPStatus.CONFLICT,
+            (
+                "The knowledge base already has a data source of that name, or the data "
+                "source is being deleted"
+            ),
+        ),
     ),
 )
 async def update_data_source(

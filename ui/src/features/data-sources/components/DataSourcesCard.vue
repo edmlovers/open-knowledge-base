@@ -17,6 +17,7 @@ import {
 import { useS3Connections } from '@/features/catalog/api'
 import { formatDate } from '@/features/knowledge-bases/labels'
 import { type DataSource, useDataSources, useDeleteDataSource } from '../api'
+import { DEFAULT_MAX_TOKENS, DEFAULT_OVERLAP } from '../rules'
 
 const props = defineProps<{ knowledgeBaseId: string; editable: boolean }>()
 
@@ -48,7 +49,7 @@ function chunking(ds: DataSource): string {
   const c = ds.vectorIngestionConfiguration.chunkingConfiguration
   if (c?.chunkingStrategy === 'NONE') return 'No chunking'
   const fixed = c?.fixedSizeChunkingConfiguration
-  return `Fixed size, ${fixed?.maxTokens ?? 300} tokens, ${fixed?.overlapPercentage ?? 20}% overlap`
+  return `Fixed size, ${fixed?.maxTokens ?? DEFAULT_MAX_TOKENS} tokens, ${fixed?.overlapPercentage ?? DEFAULT_OVERLAP}% overlap`
 }
 
 function confirmDelete(ds: DataSource) {
