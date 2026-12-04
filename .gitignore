@@ -1,6 +1,16 @@
-/target
+.venv/
+__pycache__/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+/dist
 node_modules/
 /ui/dist
 .env
 /okb.toml
 /ui/src/api/schema.d.ts
+.coverage
+htmlcov/
+coverage.xml
+ui/openapi.json.tmp

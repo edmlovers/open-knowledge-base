@@ -1,5 +1,5 @@
 # Local development dependencies: app database, vector database, S3 (MinIO).
-# The okb server itself runs on the host with `cargo run -p okb-cli -- serve`.
+# The okb server itself runs on the host with `uv run okb serve`.
 #
 # The app DB and the vector DB are deliberately separate databases.
 

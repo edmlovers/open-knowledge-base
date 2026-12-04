@@ -1,7 +1,7 @@
 <h1 align="center">Open Knowledge Base</h1>
 
 <p align="center">
-  <strong>Self-hosted retrieval for RAG, written in Rust.</strong><br>
+  <strong>Self-hosted retrieval for RAG, written in Python.</strong><br>
   Point it at your documents in S3, and it parses, chunks, embeds and indexes them,<br>
   then serves a <code>Retrieve</code> API compatible with Amazon Bedrock Knowledge Bases.
 </p>
@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange.svg">
-  <img alt="Rust 1.85+" src="https://img.shields.io/badge/rust-1.85%2B-dea584.svg">
+  <img alt="Python 3.14+" src="https://img.shields.io/badge/python-3.14%2B-3776ab.svg">
 </p>
 
 > [!WARNING]
@@ -24,7 +24,7 @@ Managed knowledge-base services make retrieval-augmented generation easy, but th
 - **Bring your own models.** Use any embedding or rerank provider: OpenAI, Cohere, or anything that speaks the OpenAI API, such as Ollama, vLLM or LM Studio.
 - **Bring your own vector database.** Vector stores are pluggable; pgvector comes first.
 - **Keep your client code.** The data plane follows the Bedrock Agent Runtime `Retrieve` API, so existing AWS SDK code works by changing only the endpoint.
-- **Run it anywhere.** A single Rust binary with an embedded web UI, plus Postgres.
+- **Run it anywhere.** A single Python service with a web UI, plus Postgres.
 
 ## Features
 
@@ -76,7 +76,7 @@ The checklist tracks what the first release will contain.
 
 ### Prerequisites
 
-- [Rust](https://rustup.rs/) 1.85 or newer
+- [uv](https://docs.astral.sh/uv/) (it installs Python 3.14 if needed)
 - [Node.js](https://nodejs.org/) 24 and [pnpm](https://pnpm.io/)
 - Docker with the Compose plugin
 
@@ -93,8 +93,9 @@ cp .env.example .env
 cp okb.example.toml okb.toml
 
 # Validate the configuration, then start the server
-cargo run -p okb-cli -- check-config
-cargo run -p okb-cli -- serve           # http://127.0.0.1:8080/healthz
+make install
+uv run okb check-config
+uv run okb serve                        # http://127.0.0.1:8080/healthz
 
 # In another terminal: the web UI, proxying API calls to the server
 cd ui && pnpm install && pnpm dev       # http://127.0.0.1:5173
@@ -158,33 +159,52 @@ After the first release, in rough order of priority:
 ## Project layout
 
 ```
-crates/
-  okb-core              domain types and extension traits
-  okb-providers         embedding and rerank providers
-  okb-vector-pgvector   pgvector vector store
-  okb-source-s3         S3 data source
-  okb-parsers           built-in document parsers
-  okb-ingest            ingestion pipeline
-  okb-query             retrieval: hybrid search, reranking, filters
-  okb-server            HTTP server: control plane, data plane, web UI
-  okb-cli               the `okb` binary
+src/okb/
+  core/                 domain types, errors and ports (Protocols); no I/O, no framework
+  config.py             the config file (catalog of models and stores)
+  control_plane/        one package per feature:
+    catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
+  query/                retrieval: hybrid search, reranking, filters
+  ingest/               ingestion pipeline
+  adapters/             implementations of the ports
+    providers/            embedding and rerank providers
+    vector_stores/        pgvector
+    sources/              S3
+    parsers/              built-in document parsers
+  server/               composition root: builds adapters, wires services, serves HTTP
+  cli.py                the `okb` command
+tests/                  mirrors src/okb
 ui/                     web UI (Vue 3, Naive UI)
 ```
 
-Each adapter is its own crate behind a trait in `okb-core`, so a new provider, vector store, data source or parser does not touch the core.
+Dependencies point inwards, and [import-linter](https://import-linter.readthedocs.io/) enforces it on every run:
+
+```
+cli  →  server  →  control_plane | query | ingest | adapters  →  config  →  core
+```
+
+- `core` knows nothing about HTTP, databases or vendors. Services in `control_plane` and `query` depend on its ports, never on an adapter or on FastAPI.
+- Features and adapters do not import each other. Only `server` instantiates adapters and passes them to services.
+- A new provider, vector store, data source or parser is a new module under `adapters/`, registered in `server`; the core does not change.
 
 ## Contributing
 
 Contributions are welcome once the core lands. Until then, issues with questions, use cases and feedback on the design are the most helpful.
 
+Set up once, which also installs the pre-commit hooks:
+
+```sh
+make install
+```
+
 Before opening a pull request:
 
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+make check            # ruff, mypy --strict, import-linter, deptry, pytest with coverage
 cd ui && pnpm build
 ```
+
+`make fmt` formats and auto-fixes. After changing the control-plane API, run `make openapi` to regenerate `ui/openapi.json`; a test fails while it is out of date.
 
 ## License
 

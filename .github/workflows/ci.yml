@@ -11,31 +11,37 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-
 jobs:
-  rust:
-    name: Rust (fmt, clippy, test)
+  python:
+    name: Python (lint, types, architecture, tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v7
         with:
-          components: rustfmt, clippy
+          enable-cache: true
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install
+        run: uv sync --locked
 
       - name: Format
-        run: cargo fmt --all --check
+        run: uv run ruff format --check .
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lint
+        run: uv run ruff check --output-format=github .
+
+      - name: Type check
+        run: uv run mypy
+
+      - name: Architecture
+        run: uv run lint-imports
+
+      - name: Dependencies
+        run: uv run deptry src
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: uv run pytest --cov
 
   ui:
     name: UI (typecheck, build)

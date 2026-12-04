@@ -77,70 +77,103 @@
   "components": {
     "schemas": {
       "EmbeddingModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          },
+          "dimensions": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Dimensions"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
           "displayName",
           "dimensions"
         ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          },
-          "dimensions": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          }
-        }
+        "title": "EmbeddingModel"
       },
       "EmbeddingModelList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EmbeddingModel"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items"
         ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/EmbeddingModel"
-            }
-          }
-        }
+        "title": "EmbeddingModelList"
       },
       "RerankModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
           "displayName"
         ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          }
-        }
+        "title": "RerankModel"
       },
       "RerankModelList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RerankModel"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items"
         ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RerankModel"
-            }
-          }
-        }
+        "title": "RerankModelList"
       },
       "VectorStore": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "The kind of store, such as `pgvector`."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/VectorStoreCapabilities"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -148,47 +181,39 @@
           "kind",
           "capabilities"
         ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "description": "The kind of store, such as `pgvector`."
-          },
-          "capabilities": {
-            "$ref": "#/components/schemas/VectorStoreCapabilities"
-          }
-        }
+        "title": "VectorStore"
       },
       "VectorStoreCapabilities": {
+        "properties": {
+          "hybridSearch": {
+            "type": "boolean",
+            "title": "Hybridsearch",
+            "description": "Whether the store can serve `HYBRID` searches."
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "hybridSearch"
         ],
-        "properties": {
-          "hybridSearch": {
-            "type": "boolean",
-            "description": "Whether the store can serve `HYBRID` searches."
-          }
-        }
+        "title": "VectorStoreCapabilities"
       },
       "VectorStoreList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VectorStore"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items"
         ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VectorStore"
-            }
-          }
-        }
+        "title": "VectorStoreList"
       }
     }
   },

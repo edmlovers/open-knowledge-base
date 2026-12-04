@@ -1,0 +1,64 @@
+"""Chunking: a `ParsedDocument` to text chunks.
+
+Chunkers must be deterministic: chunk ids are derived from the chunk's
+position, so re-running ingestion must produce the same chunks.
+"""
+
+from dataclasses import dataclass
+from typing import Annotated, Literal, Protocol
+
+from pydantic import Field
+
+from okb.core.parse import ParsedDocument
+from okb.core.schema import ApiModel
+
+
+class FixedSizeChunking(ApiModel):
+    max_tokens: int = Field(default=300, ge=1)
+    overlap_percentage: int = Field(default=20, ge=0, le=99)
+
+
+class FixedSizeChunkingConfiguration(ApiModel):
+    chunking_strategy: Literal["FIXED_SIZE"] = "FIXED_SIZE"
+    fixed_size_chunking_configuration: FixedSizeChunking = Field(default_factory=FixedSizeChunking)
+
+
+class NoChunkingConfiguration(ApiModel):
+    """Each document is one chunk."""
+
+    chunking_strategy: Literal["NONE"] = "NONE"
+
+
+type ChunkingConfiguration = Annotated[
+    FixedSizeChunkingConfiguration | NoChunkingConfiguration,
+    Field(discriminator="chunking_strategy"),
+]
+"""Per data source. Mirrors Bedrock's `chunkingConfiguration`.
+
+Later: HIERARCHICAL, SEMANTIC.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class TextChunk:
+    index: int
+    """Position in the document, starting at 0. Part of the chunk id."""
+    text: str
+    page_start: int | None = None
+    """First page the chunk spans, when known."""
+    page_end: int | None = None
+    """Last page the chunk spans, when known."""
+
+
+class Chunker(Protocol):
+    @property
+    def name(self) -> str:
+        """Short stable name, part of the config hash."""
+        ...
+
+    @property
+    def version(self) -> int:
+        """Bumped whenever output for the same input changes."""
+        ...
+
+    def chunk(self, document: ParsedDocument) -> list[TextChunk]: ...
