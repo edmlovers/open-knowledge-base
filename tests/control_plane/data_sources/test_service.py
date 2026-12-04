@@ -333,7 +333,7 @@ async def test_an_update_racing_a_delete_is_not_found(
         {"connectionId": "aws", "bucketName": ""},
         {"connectionId": "aws", "bucketName": "Upper_Case"},
         {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": [""]},
-        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": ["a/", "a/"]},
+        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": ["a/", "b/"]},
         {"connectionId": "aws", "bucketName": "docs", "endpointUrl": "http://s3.local:9000"},
         {"bucketName": "docs"},
         {"connectionId": "aws", "bucket": "docs"},

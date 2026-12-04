@@ -5,13 +5,12 @@ the connection holds the endpoint, region, CA bundle and the names of the
 environment variables with its keys. Without keys, botocore's default chain
 finds credentials (profiles, instance roles, ...).
 
-A sync lists each inclusion prefix page by page and uses the ETag as the
+A sync lists the data source's prefix page by page and uses the ETag as the
 document version. Bedrock-style `<key>.metadata.json` sidecars are never
 documents.
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
@@ -141,7 +140,7 @@ class S3Access:
         )
 
     async def check(self, configuration: DataSourceConfiguration) -> None:
-        """Lists at most one object under each prefix (or the bucket): the same
+        """Lists at most one object under the prefix (or the bucket): the same
         permission a sync needs.
 
         Messages name the connection, never its endpoint or variables: users
@@ -152,8 +151,7 @@ class S3Access:
         where = f"bucket {s3.bucket_name!r} on S3 connection {connection.id!r}"
         try:
             async with asyncio.timeout(self._deadline), self._client(connection) as client:
-                for prefix in s3.inclusion_prefixes or [""]:
-                    await client.list_objects_v2(Bucket=s3.bucket_name, Prefix=prefix, MaxKeys=1)
+                await client.list_objects_v2(Bucket=s3.bucket_name, Prefix=s3.prefix, MaxKeys=1)
         except ClientError as e:
             raise _client_error(where, e) from None
         except NoCredentialsError:
@@ -212,13 +210,8 @@ class S3Access:
 
 
 class S3Source:
-    """The documents under a data source's inclusion prefixes (or the whole
-    bucket), one listing page at a time.
-
-    The cursor says which prefix is being listed and S3's continuation token
-    within it. A key under two prefixes (`docs/` and `docs/faq/`) is listed
-    only under the first.
-    """
+    """The documents under a data source's prefix (or the whole bucket), one
+    listing page at a time. The cursor is S3's continuation token."""
 
     def __init__(
         self, client: S3Client, s3: S3Configuration, connection_id: str, *, page_size: int = 1000
@@ -226,19 +219,17 @@ class S3Source:
         self._client = client
         self._page_size = page_size
         self._bucket = s3.bucket_name
-        self._prefixes = s3.inclusion_prefixes or [""]
+        self._prefix = s3.prefix
         self._where = f"bucket {s3.bucket_name!r} on S3 connection {connection_id!r}"
 
     async def list(self, cursor: str | None) -> ListPage:
-        index, token = _parse_cursor(cursor, len(self._prefixes))
-        prefix = self._prefixes[index]
         request: dict[str, Any] = {
             "Bucket": self._bucket,
-            "Prefix": prefix,
+            "Prefix": self._prefix,
             "MaxKeys": self._page_size,
         }
-        if token is not None:
-            request["ContinuationToken"] = token
+        if cursor is not None:
+            request["ContinuationToken"] = cursor
         response = await self._call(self._client.list_objects_v2(**request), "list")
         objects = [
             SourceObject(
@@ -247,20 +238,11 @@ class S3Source:
                 size=item.get("Size", 0),
             )
             for item in response.get("Contents", [])
-            if self._is_document(item["Key"], index)
+            if not item["Key"].endswith(("/", METADATA_SUFFIX))  # folder markers, sidecars
         ]
-        if response.get("IsTruncated") and response.get("NextContinuationToken"):
-            next_cursor: str | None = json.dumps([index, response["NextContinuationToken"]])
-        elif index + 1 < len(self._prefixes):
-            next_cursor = json.dumps([index + 1, None])
-        else:
-            next_cursor = None
+        truncated = response.get("IsTruncated", False)
+        next_cursor = response.get("NextContinuationToken") if truncated else None
         return ListPage(objects=objects, next_cursor=next_cursor)
-
-    def _is_document(self, key: str, index: int) -> bool:
-        if key.endswith(("/", METADATA_SUFFIX)):  # folder markers and sidecars
-            return False
-        return not any(key.startswith(p) for p in self._prefixes[:index])
 
     async def fetch(self, uri: str, *, max_bytes: int) -> FetchedObject:
         key = self._key(uri)
@@ -298,18 +280,6 @@ class S3Source:
         except (BotoCoreError, OSError) as e:
             log.warning("cannot reach %s: %s", self._where, e)
             raise StorageError(f"cannot reach {self._where}", retryable=True) from None
-
-
-def _parse_cursor(cursor: str | None, prefixes: int) -> tuple[int, str | None]:
-    if cursor is None:
-        return 0, None
-    try:
-        index, token = json.loads(cursor)
-    except ValueError, TypeError:
-        raise InvalidInputError("not a listing cursor") from None
-    if not isinstance(index, int) or not 0 <= index < prefixes:
-        raise InvalidInputError("not a listing cursor")
-    return index, token if isinstance(token, str) else None
 
 
 _READ = "read objects in"

@@ -1727,9 +1727,9 @@
               "$ref": "#/components/schemas/S3Prefix"
             },
             "type": "array",
-            "maxItems": 10,
+            "maxItems": 1,
             "title": "Inclusionprefixes",
-            "description": "Only objects whose keys start with one of these are ingested. Empty: the whole bucket."
+            "description": "At most one: only objects whose keys start with it are ingested. Empty: the whole bucket. A list, as in Bedrock."
           }
         },
         "additionalProperties": false,

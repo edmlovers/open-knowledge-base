@@ -40,9 +40,8 @@ const statusTag: Record<DataSource['status'], { label: string; type: 'success' |
 
 function location(ds: DataSource): string {
   const s3 = ds.dataSourceConfiguration.s3Configuration
-  const prefixes = s3.inclusionPrefixes ?? []
-  const where = prefixes.length > 0 ? prefixes.map((p) => `s3://${s3.bucketName}/${p}`).join(', ') : `s3://${s3.bucketName}`
-  return `${where} (${connectionName(s3.connectionId)})`
+  const prefix = s3.inclusionPrefixes?.[0] ?? ''
+  return `s3://${s3.bucketName}/${prefix} (${connectionName(s3.connectionId)})`
 }
 
 function chunking(ds: DataSource): string {

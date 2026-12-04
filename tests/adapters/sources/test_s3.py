@@ -31,7 +31,7 @@ def access(s3_server: S3Server, **env: str) -> S3Access:
 
 async def test_accepts_a_bucket_it_can_list(s3_server: S3Server, bucket: str) -> None:
     await access(s3_server).check(configuration(bucket))
-    await access(s3_server).check(configuration(bucket, inclusionPrefixes=["docs/", "faq/"]))
+    await access(s3_server).check(configuration(bucket, inclusionPrefixes=["docs/"]))
 
 
 async def test_a_missing_bucket(s3_server: S3Server) -> None:
@@ -192,16 +192,9 @@ async def test_lists_documents_page_by_page(s3_server: S3Server, bucket: str) ->
     )
     s3 = access(s3_server)
     s3.page_size = 2
-    config = configuration(bucket, inclusionPrefixes=["docs/", "faq/", "docs/faq/"])
-    async with s3.open(config) as source:
-        # The sidecar and the folder marker take room in the first pages.
-        assert await listing(source) == [
-            ["docs/a.txt"],
-            ["docs/b.md", "docs/faq/c.txt"],
-            [],
-            ["faq/d.txt"],
-            [],
-        ]
+    async with s3.open(configuration(bucket, inclusionPrefixes=["docs/"])) as source:
+        # The sidecar and the folder marker take room in the pages.
+        assert await listing(source) == [["docs/a.txt"], ["docs/b.md", "docs/faq/c.txt"], []]
     async with s3.open(configuration(bucket)) as source:
         everything = [key for page in await listing(source) for key in page]
     assert sorted(everything) == [
@@ -229,8 +222,6 @@ async def test_fetch_errors(s3_server: S3Server, bucket: str) -> None:
             await source.fetch(f"s3://{bucket}/gone.txt", max_bytes=1000)
         with pytest.raises(InvalidInputError, match="is not in bucket"):
             await source.fetch("s3://elsewhere/a.txt", max_bytes=1000)
-        with pytest.raises(InvalidInputError, match="not a listing cursor"):
-            await source.list("[7, null]")
     with pytest.raises(InvalidInputError, match="unknown S3 connection"):
         async with access(s3_server).open(configuration(bucket, "nope")):
             pass

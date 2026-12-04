@@ -7,7 +7,6 @@ import {
   NAlert,
   NButton,
   NCard,
-  NDynamicInput,
   NForm,
   NFormItem,
   NGrid,
@@ -26,12 +25,11 @@ import {
   DEFAULT_MAX_TOKENS,
   DEFAULT_OVERLAP,
   DESCRIPTION_MAX,
-  MAX_PREFIXES,
   MAX_OVERLAP,
   MAX_TOKENS_LIMIT,
   bucketError,
   nameError,
-  prefixesError,
+  prefixError,
 } from '../rules'
 
 const props = defineProps<{
@@ -55,7 +53,7 @@ function initialState() {
     name: ds?.name ?? `data-source-${Math.random().toString(36).slice(2, 7)}`,
     description: ds?.description ?? '',
     bucketName: s3?.bucketName ?? '',
-    inclusionPrefixes: [...(s3?.inclusionPrefixes ?? [])],
+    inclusionPrefix: s3?.inclusionPrefixes?.[0] ?? '',
     connectionId: (s3?.connectionId ?? null) as string | null,
     parsingStrategy: ds?.vectorIngestionConfiguration.parsingConfiguration?.parsingStrategy ?? 'NATIVE',
     chunkingStrategy: (chunking?.chunkingStrategy ?? 'FIXED_SIZE') as Chunking,
@@ -70,7 +68,7 @@ const {
   name,
   description,
   bucketName,
-  inclusionPrefixes,
+  inclusionPrefix,
   connectionId,
   parsingStrategy,
   chunkingStrategy,
@@ -83,14 +81,14 @@ const touched = reactive({ name: false, bucket: false })
 const errors = computed(() => ({
   name: touched.name ? nameError(name.value) : undefined,
   bucket: touched.bucket ? bucketError(bucketName.value) : undefined,
-  prefixes: prefixesError(inclusionPrefixes.value),
+  prefix: prefixError(inclusionPrefix.value),
 }))
 
 const valid = computed(
   () =>
     nameError(name.value) === undefined &&
     bucketError(bucketName.value) === undefined &&
-    errors.value.prefixes === undefined &&
+    errors.value.prefix === undefined &&
     connectionId.value !== null &&
     (chunkingStrategy.value === 'NONE' ||
       (maxTokens.value !== null && overlapPercentage.value !== null)),
@@ -120,7 +118,7 @@ function submit() {
       s3Configuration: {
         connectionId: connectionId.value,
         bucketName: bucketName.value,
-        inclusionPrefixes: [...inclusionPrefixes.value],
+        inclusionPrefixes: inclusionPrefix.value ? [inclusionPrefix.value] : [],
       },
     },
     vectorIngestionConfiguration: {
@@ -195,18 +193,11 @@ function submit() {
         <NInput v-model:value="bucketName" placeholder="my-docs" @blur="touched.bucket = true" />
       </NFormItem>
       <NFormItem
-        label="Inclusion prefixes - optional"
-        :validation-status="errors.prefixes ? 'error' : undefined"
-        :feedback="errors.prefixes ?? 'Only objects under these prefixes are ingested. None: the whole bucket.'"
+        label="Inclusion prefix - optional"
+        :validation-status="errors.prefix ? 'error' : undefined"
+        :feedback="errors.prefix ?? 'Only objects under this prefix are ingested. Empty: the whole bucket.'"
       >
-        <NDynamicInput
-          v-model:value="inclusionPrefixes"
-          :max="MAX_PREFIXES"
-          placeholder="docs/"
-          :on-create="() => ''"
-        >
-          <template #create-button-default>Add prefix</template>
-        </NDynamicInput>
+        <NInput v-model:value="inclusionPrefix" placeholder="docs/" />
       </NFormItem>
     </NCard>
 

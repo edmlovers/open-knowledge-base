@@ -123,12 +123,6 @@ type BucketName = Annotated[
 type S3Prefix = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
-def _unique(values: list[str]) -> list[str]:
-    if len(set(values)) != len(values):
-        raise ValueError("prefixes must be unique")
-    return values
-
-
 class S3Configuration(ApiModel, frozen=True):
     """Where the documents are. The connection, declared by the admin in the
     config file, holds the endpoint and credentials; nothing secret is stored
@@ -138,12 +132,17 @@ class S3Configuration(ApiModel, frozen=True):
         description="Where the bucket is: an id from `GET /v1/s3-connections`."
     )
     bucket_name: BucketName
-    inclusion_prefixes: Annotated[list[S3Prefix], AfterValidator(_unique)] = Field(
+    inclusion_prefixes: list[S3Prefix] = Field(
         default_factory=list,
-        max_length=10,
-        description="Only objects whose keys start with one of these are ingested. "
-        "Empty: the whole bucket.",
+        max_length=1,
+        description="At most one: only objects whose keys start with it are ingested. "
+        "Empty: the whole bucket. A list, as in Bedrock.",
     )
+
+    @property
+    def prefix(self) -> str:
+        """The keys the data source covers start with this; `""`: every key."""
+        return self.inclusion_prefixes[0] if self.inclusion_prefixes else ""
 
 
 class DataSourceType(StrEnum):
