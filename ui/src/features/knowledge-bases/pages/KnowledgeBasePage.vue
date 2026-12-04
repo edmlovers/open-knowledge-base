@@ -17,9 +17,9 @@ import {
   NTag,
   NText,
 } from 'naive-ui'
-import { useEmbeddingModels, useVectorStores } from '../api/catalog'
-import { useKnowledgeBase } from '../api/knowledgeBases'
-import { formatDate, searchTypeLabel, statusLabel } from '../knowledgeBaseLabels'
+import { useEmbeddingModels, useVectorStores } from '@/features/catalog/api'
+import { useKnowledgeBase } from '../api'
+import { formatDate, searchTypeLabel, statusLabel } from '../labels'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))

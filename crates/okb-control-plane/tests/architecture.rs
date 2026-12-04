@@ -44,6 +44,17 @@ fn layer(path: &Path) -> &'static str {
 }
 
 #[test]
+fn nothing_reads_the_config_file() {
+    // okb-server turns the config into a catalog and adapters; the control
+    // plane never sees the file's shape.
+    for path in rust_files(&Path::new(ROOT).join("src")) {
+        let source = std::fs::read_to_string(&path).expect("read file");
+        let file = path.strip_prefix(ROOT).unwrap_or(&path).display();
+        assert!(!source.contains("config::"), "{file} reads the config");
+    }
+}
+
+#[test]
 fn layers_only_use_what_they_may() {
     let mut broken = Vec::new();
     for path in rust_files(&Path::new(ROOT).join("src")) {

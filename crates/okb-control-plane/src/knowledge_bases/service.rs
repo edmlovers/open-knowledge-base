@@ -172,12 +172,10 @@ async fn check_dimensions(
 /// The rules, with every port faked: no database, no network.
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     use async_trait::async_trait;
     use chrono::{DateTime, TimeZone, Utc};
-    use okb_core::config::AppConfig;
     use okb_core::ids::DataSourceId;
     use okb_core::vector::{
         ChunkRecord, DeleteSelector, ScoredChunk, StoredDocumentVersion, VectorQuery, VectorStore,
@@ -185,36 +183,7 @@ mod tests {
     };
 
     use super::*;
-
-    const CONFIG: &str = r#"
-        version = 1
-        [app_db]
-        url_env = "APP_DATABASE_URL"
-        [providers.p]
-        kind = "openai_compatible"
-        base_url = "http://localhost:1/v1"
-        [[embedding_models]]
-        id = "small"
-        provider = "p"
-        model = "m-small"
-        dimensions = 8
-        [[embedding_models]]
-        id = "misdeclared"
-        provider = "p"
-        model = "m"
-        dimensions = 16
-        [[embedding_models]]
-        id = "uncallable"
-        provider = "p"
-        model = "m"
-        dimensions = 8
-        [vector_stores.main]
-        kind = "pgvector"
-        url_env = "VECTOR_DATABASE_URL"
-        [vector_stores.plain]
-        kind = "pgvector"
-        url_env = "VECTOR_DATABASE_URL"
-    "#;
+    use crate::catalog::{EmbeddingModel, VectorStoreEntry};
 
     fn noon() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 4, 12, 0, 0)
@@ -298,23 +267,33 @@ mod tests {
     }
 
     fn service() -> (KnowledgeBases, Arc<Repository>) {
-        let config = AppConfig::from_toml_str(CONFIG).expect("config");
         let embedder: Arc<dyn EmbeddingProvider> = Arc::new(Embedder);
-        let embedders = BTreeMap::from([
-            ("small".to_owned(), embedder.clone()),
-            ("misdeclared".to_owned(), embedder),
-        ]);
-        let store = |hybrid_search| -> Arc<dyn VectorStore> {
-            Arc::new(Store(VectorStoreCapabilities {
+        let model =
+            |id: &str, dimensions, provider: Option<Arc<dyn EmbeddingProvider>>| EmbeddingModel {
+                id: id.into(),
+                display_name: id.into(),
+                model: format!("m-{id}"),
+                dimensions,
+                provider,
+            };
+        let store = |id: &str, hybrid_search| VectorStoreEntry {
+            id: id.into(),
+            display_name: id.into(),
+            kind: "fake".into(),
+            store: Arc::new(Store(VectorStoreCapabilities {
                 hybrid_search,
                 filter_ops: Default::default(),
-            }))
+            })),
         };
-        let stores = BTreeMap::from([
-            ("main".to_owned(), store(true)),
-            ("plain".to_owned(), store(false)),
-        ]);
-        let catalog = Catalog::new(&config, embedders, stores).expect("catalog");
+        let catalog = Catalog::new(
+            vec![
+                model("small", 8, Some(embedder.clone())),
+                model("misdeclared", 16, Some(embedder)),
+                model("uncallable", 8, None),
+            ],
+            Vec::new(),
+            vec![store("main", true), store("plain", false)],
+        );
         let repository = Arc::new(Repository::default());
         let service =
             KnowledgeBases::new(Arc::new(catalog), repository.clone(), Arc::new(FixedClock));

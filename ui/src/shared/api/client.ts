@@ -4,13 +4,8 @@ import type { components, paths } from './schema'
 /** Control-plane client, typed from the OpenAPI document the server generates. */
 export const api = createClient<paths>({ baseUrl: '' })
 
+/** Request and response shapes, by OpenAPI schema name. */
 export type Schemas = components['schemas']
-export type EmbeddingModel = Schemas['EmbeddingModel']
-export type RerankModel = Schemas['RerankModel']
-export type VectorStore = Schemas['VectorStore']
-export type KnowledgeBase = Schemas['KnowledgeBase']
-export type CreateKnowledgeBaseRequest = Schemas['CreateKnowledgeBaseRequest']
-export type SearchType = Schemas['SearchType']
 
 /** The message of a control-plane error body, or a fallback. */
 export function errorMessage(error: unknown, fallback: string): string {

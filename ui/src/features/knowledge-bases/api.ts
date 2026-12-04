@@ -1,6 +1,10 @@
 import { computed, type MaybeRefOrGetter, toValue } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { api, errorMessage, type CreateKnowledgeBaseRequest, type KnowledgeBase } from './client'
+import { api, errorMessage, type Schemas } from '@/shared/api/client'
+
+export type KnowledgeBase = Schemas['KnowledgeBase']
+export type CreateKnowledgeBaseRequest = Schemas['CreateKnowledgeBaseRequest']
+export type SearchType = Schemas['SearchType']
 
 const keys = {
   all: ['knowledge-bases'] as const,

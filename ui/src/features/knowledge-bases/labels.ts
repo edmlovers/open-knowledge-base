@@ -1,4 +1,4 @@
-import type { KnowledgeBase, SearchType } from './api/client'
+import type { KnowledgeBase, SearchType } from './api'
 
 type TagType = 'default' | 'success' | 'warning' | 'error' | 'info'
 

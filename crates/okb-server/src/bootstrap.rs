@@ -1,14 +1,12 @@
 //! Builds the adapters the config declares. Secrets and URLs come from
 //! environment variables, read through `env`, never from the file.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use okb_control_plane::catalog::Catalog;
+use okb_control_plane::catalog::{Catalog, EmbeddingModel, RerankModel, VectorStoreEntry};
 use okb_control_plane::clock::SystemClock;
 use okb_control_plane::{AppDb, ControlPlane};
 use okb_core::config::{AppConfig, VectorStoreConfig};
-use okb_core::vector::VectorStore;
 use okb_core::{Error, Result};
 use okb_vector_pgvector::PgVectorStore;
 
@@ -22,13 +20,57 @@ pub fn process_env(name: &str) -> Option<String> {
 
 /// The control plane on the given app database. Nothing connects yet.
 pub fn control_plane(config: &AppConfig, db: &AppDb, env: Env<'_>) -> Result<ControlPlane> {
-    let embedders = okb_providers::embedding_models(config, env)?;
-    let catalog = Catalog::new(config, embedders, vector_stores(config, env)?)?;
     Ok(ControlPlane::new(
-        catalog,
+        catalog(config, env)?,
         db.knowledge_bases(),
         Arc::new(SystemClock),
     ))
+}
+
+/// The catalog the config declares, each entry joined with its adapter.
+/// An embedding model whose provider this build cannot call is listed
+/// without one.
+pub fn catalog(config: &AppConfig, env: Env<'_>) -> Result<Catalog> {
+    let mut embedders = okb_providers::embedding_models(config, env)?;
+    let embedding_models = config
+        .embedding_models
+        .iter()
+        .map(|m| EmbeddingModel {
+            id: m.id.clone(),
+            display_name: display_name(m.display_name.as_deref(), &m.id),
+            model: m.model.clone(),
+            dimensions: m.dimensions,
+            provider: embedders.remove(&m.id),
+        })
+        .collect();
+    let rerank_models = config
+        .rerank_models
+        .iter()
+        .map(|m| RerankModel {
+            id: m.id.clone(),
+            display_name: display_name(m.display_name.as_deref(), &m.id),
+        })
+        .collect();
+    let vector_stores = config
+        .vector_stores
+        .iter()
+        .map(|(id, store)| {
+            let VectorStoreConfig::Pgvector {
+                display_name: d, ..
+            } = store;
+            Ok(VectorStoreEntry {
+                id: id.clone(),
+                display_name: display_name(d.as_deref(), id),
+                kind: "pgvector".to_owned(),
+                store: Arc::new(pgvector_store(config, id, env)?),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Catalog::new(embedding_models, rerank_models, vector_stores))
+}
+
+fn display_name(declared: Option<&str>, id: &str) -> String {
+    declared.unwrap_or(id).to_owned()
 }
 
 /// Connects to the app database and checks that it is migrated.
@@ -46,21 +88,6 @@ pub fn app_db_url(config: &AppConfig, env: Env<'_>) -> Result<String> {
             "environment variable {name} is not set (app database URL)"
         ))
     })
-}
-
-/// One adapter per vector store, by config id. Connects on first use.
-pub fn vector_stores(
-    config: &AppConfig,
-    env: Env<'_>,
-) -> Result<BTreeMap<String, Arc<dyn VectorStore>>> {
-    config
-        .vector_stores
-        .keys()
-        .map(|id| {
-            let store: Arc<dyn VectorStore> = Arc::new(pgvector_store(config, id, env)?);
-            Ok((id.clone(), store))
-        })
-        .collect()
 }
 
 /// The pgvector adapter for one configured store.

@@ -139,7 +139,7 @@ fn vector_stores(catalog: &Catalog) -> VectorStoreList {
         .map(|s| VectorStore {
             id: s.id.clone(),
             display_name: s.display_name.clone(),
-            kind: s.kind.to_owned(),
+            kind: s.kind.clone(),
             capabilities: VectorStoreCapabilities {
                 hybrid_search: s.store.capabilities().hybrid_search,
             },

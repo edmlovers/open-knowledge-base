@@ -12,10 +12,9 @@ import {
   type DataTableColumns,
   useThemeVars,
 } from 'naive-ui'
-import { useEmbeddingModels } from '../api/catalog'
-import type { KnowledgeBase } from '../api/client'
-import { useKnowledgeBases } from '../api/knowledgeBases'
-import { formatDate, statusLabel } from '../knowledgeBaseLabels'
+import { useEmbeddingModels } from '@/features/catalog/api'
+import { type KnowledgeBase, useKnowledgeBases } from '../api'
+import { formatDate, statusLabel } from '../labels'
 
 const theme = useThemeVars()
 const knowledgeBases = useKnowledgeBases()

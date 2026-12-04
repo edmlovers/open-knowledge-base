@@ -27,9 +27,8 @@ import {
   NText,
   type SelectOption,
 } from 'naive-ui'
-import { useEmbeddingModels, useVectorStores } from '../api/catalog'
-import type { SearchType } from '../api/client'
-import { useCreateKnowledgeBase } from '../api/knowledgeBases'
+import { useEmbeddingModels, useVectorStores } from '@/features/catalog/api'
+import { type SearchType, useCreateKnowledgeBase } from '../api'
 import {
   DEFAULT_FIELD_MAPPING,
   DESCRIPTION_MAX,
@@ -37,7 +36,7 @@ import {
   nameError,
   suggestedName,
   tableNameError,
-} from '../knowledgeBaseRules'
+} from '../rules'
 
 const router = useRouter()
 

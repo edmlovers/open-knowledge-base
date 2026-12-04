@@ -183,11 +183,13 @@ crates/
   okb-server            builds the adapters from the config and serves everything
   okb-cli               the `okb` binary
 ui/                     web UI (Vue 3, Naive UI)
+  src/features/<name>/  one folder per feature: api, pages, rules, routes
+  src/shared/           the typed API client generated from ui/openapi.json
 ```
 
 Each adapter is its own crate behind a trait in `okb-core`, so a new provider, vector store, data source or parser does not touch the core.
 
-Dependencies point inwards. `okb-core` does no I/O. `okb-core` also holds the ports, including the repositories the app database implements, so the data plane can read knowledge bases without depending on the control plane. `okb-control-plane` is split per feature into use cases (`service.rs`) and the adapters around them (`http.rs` for REST, `postgres.rs` for the app database). Use cases know neither HTTP nor SQL and are unit-tested with fakes, without Docker; handlers go through use cases, never straight to storage. Only `okb-server` decides which adapter implements which port. `crates/okb-control-plane/tests/architecture.rs` checks these rules.
+Dependencies point inwards. `okb-core` does no I/O. `okb-core` also holds the ports, including the repositories the app database implements, so the data plane can read knowledge bases without depending on the control plane. `okb-control-plane` is split per feature into use cases (`service.rs`) and the adapters around them (`http.rs` for REST, `postgres.rs` for the app database). Use cases know neither HTTP nor SQL and are unit-tested with fakes, without Docker; handlers go through use cases, never straight to storage. Only `okb-server` reads the config file and decides which adapter implements which port; it hands the control plane a ready catalog. `crates/okb-control-plane/tests/architecture.rs` checks these rules.
 
 ## Contributing
 
