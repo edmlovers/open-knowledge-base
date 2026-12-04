@@ -5,9 +5,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from okb.core.errors import ConflictError, NotFoundError
+from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
 from okb.core.model import (
     DataDeletionPolicy,
@@ -34,14 +34,16 @@ class RunningJobs(Protocol):
 
 class DataSourceSettings(BaseModel, frozen=True, extra="forbid"):
     """Everything a user sets on a data source, on creation and on every update.
-    An invalid name, bucket or chunking configuration cannot be built."""
+    An invalid name, bucket or chunking configuration cannot be built.
+
+    `vector_ingestion` is fixed when the data source is created (as in
+    Bedrock): an update may repeat it or leave it out, not change it."""
 
     name: DataSourceName
     configuration: DataSourceConfiguration
     description: Description = None
-    vector_ingestion: VectorIngestionConfiguration = Field(
-        default_factory=VectorIngestionConfiguration
-    )
+    vector_ingestion: VectorIngestionConfiguration | None = None
+    """`None`: the default on creation, unchanged on update."""
     data_deletion_policy: DataDeletionPolicy = DataDeletionPolicy.DELETE
 
 
@@ -78,6 +80,7 @@ class DataSourceService:
             created_at=now,
             updated_at=now,
             **_fields(settings),
+            vector_ingestion=settings.vector_ingestion or VectorIngestionConfiguration(),
         )
         await self._repository.insert(ds)
         log.info("data source %s created in knowledge base %s: name=%s", ds.id, kb_id, ds.name)
@@ -95,8 +98,9 @@ class DataSourceService:
     async def update(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, settings: DataSourceSettings
     ) -> DataSource:
-        """Replaces every setting. The new settings apply from the next sync; a
-        changed parsing or chunking configuration re-indexes every document then.
+        """Replaces every setting but the parsing and chunking configuration,
+        which cannot change: documents are indexed with it once, and changing
+        it means a new data source. The new settings apply from the next sync.
 
         The location is checked again only when it changed.
         """
@@ -104,6 +108,11 @@ class DataSourceService:
         current = await self._existing(kb_id, ds_id)
         if current.status is not DataSourceStatus.AVAILABLE:
             raise ConflictError(f"data source {ds_id} is being deleted")
+        if settings.vector_ingestion not in (None, current.vector_ingestion):
+            raise InvalidInputError(
+                "the parsing and chunking configuration of a data source cannot change; "
+                "create a new data source with the new configuration, then delete this one"
+            )
         if settings.configuration != current.configuration:
             await self._source_access.check(settings.configuration)
         updated = current.model_copy(update={**_fields(settings), "updated_at": self._clock()})
@@ -149,5 +158,6 @@ class DataSourceService:
 
 
 def _fields(settings: DataSourceSettings) -> dict[str, Any]:
-    """The settings as `DataSource` fields, which share their names."""
-    return dict(settings)
+    """The settings as `DataSource` fields, which share their names, but for
+    `vector_ingestion`, which only creation sets."""
+    return {k: v for k, v in settings if k != "vector_ingestion"}

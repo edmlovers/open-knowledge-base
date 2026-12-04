@@ -109,7 +109,6 @@ def test_creates_lists_gets_updates_and_deletes(
             s3_server,
             name="renamed",
             description=None,
-            vectorIngestionConfiguration={"chunkingConfiguration": {"chunkingStrategy": "NONE"}},
             dataDeletionPolicy="RETAIN",
         ),
     )
@@ -120,9 +119,7 @@ def test_creates_lists_gets_updates_and_deletes(
         None,
         "RETAIN",
     )
-    assert updated["vectorIngestionConfiguration"]["chunkingConfiguration"] == {
-        "chunkingStrategy": "NONE"
-    }
+    assert updated["vectorIngestionConfiguration"] == ds["vectorIngestionConfiguration"]
     assert updated["createdAt"] == ds["createdAt"]
     assert client.get(one).json() == updated
 
@@ -236,6 +233,31 @@ def test_names_are_unique_within_a_knowledge_base(
     other = client.post(sources, json=at(bucket, "faq/", name="other")).json()
     renamed = client.put(f"{sources}/{other['dataSourceId']}", json=at(bucket, "faq/"))
     assert renamed.status_code == 409
+
+
+def test_the_parsing_and_chunking_configuration_cannot_change(
+    client: TestClient, kb_id: str, bucket: str, s3_server: S3Server
+) -> None:
+    sources = f"/v1/knowledge-bases/{kb_id}/data-sources"
+    fixed = {"chunkingConfiguration": {"chunkingStrategy": "NONE"}}
+    res = client.post(sources, json=body(bucket, s3_server, vectorIngestionConfiguration=fixed))
+    assert res.status_code == 201, res.text
+    ds = res.json()
+    one = f"{sources}/{ds['dataSourceId']}"
+
+    changed = client.put(one, json=body(bucket, s3_server))  # left out: unchanged
+    assert changed.status_code == 200, changed.text
+    repeated = client.put(
+        one, json=body(bucket, s3_server, vectorIngestionConfiguration=fixed, name="again")
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["vectorIngestionConfiguration"] == ds["vectorIngestionConfiguration"]
+
+    other = {"chunkingConfiguration": {"chunkingStrategy": "FIXED_SIZE"}}
+    refused = client.put(one, json=body(bucket, s3_server, vectorIngestionConfiguration=other))
+    assert refused.status_code == 400
+    assert "cannot change; create a new data source" in refused.json()["message"]
+    assert client.get(one).json()["name"] == "again"
 
 
 def at(bucket: str, *prefix: str, name: str = "s3-docs") -> dict[str, Any]:

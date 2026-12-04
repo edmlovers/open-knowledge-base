@@ -217,19 +217,6 @@ def test_syncs_documents_into_the_vector_store(
     assert after["note.txt"][0][1] != stored["note.txt"][0][1]
     assert "guide.md" not in documents(client, data_source)
 
-    # A new chunking configuration re-indexes every document.
-    configured = client.get(data_source).json()
-    configured["vectorIngestionConfiguration"] = {
-        "chunkingConfiguration": {"chunkingStrategy": "NONE"}
-    }
-    res = client.put(data_source, json={k: configured[k] for k in data_source_body("b")})
-    assert res.status_code == 200, res.text
-    job = sync(client, data_source)
-    assert counts(job) == {"scanned": 5, "new": 0, "modified": 2, "deleted": 0, "failed": 3}
-    rechunked = chunks(env)
-    assert sorted(rechunked) == ["added.txt", "note.txt"]
-    assert rechunked["note.txt"][0][1] != after["note.txt"][0][1]
-
 
 def test_a_modified_document_loses_its_old_chunks_even_if_it_fails(
     client: TestClient,

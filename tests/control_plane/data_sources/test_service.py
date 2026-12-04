@@ -212,22 +212,16 @@ async def test_needs_an_active_knowledge_base(
         await service.create(kb_id, settings())
 
 
-async def test_updates_replace_every_setting(
+async def test_updates_replace_every_setting_but_parsing_and_chunking(
     service: DataSourceService, access: Access, clock: Clock
 ) -> None:
-    ds = await service.create(KB.id, settings(description="old"))
-    clock.now = NOON + timedelta(minutes=5)
     none = VectorIngestionConfiguration.model_validate(
         {"chunkingConfiguration": {"chunkingStrategy": "NONE"}}
     )
+    ds = await service.create(KB.id, settings(description="old", vector_ingestion=none))
+    clock.now = NOON + timedelta(minutes=5)
     updated = await service.update(
-        KB.id,
-        ds.id,
-        settings(
-            name="renamed",
-            vector_ingestion=none,
-            data_deletion_policy=DataDeletionPolicy.RETAIN,
-        ),
+        KB.id, ds.id, settings(name="renamed", data_deletion_policy=DataDeletionPolicy.RETAIN)
     )
     assert (updated.id, updated.created_at, updated.updated_at) == (
         ds.id,
@@ -235,10 +229,17 @@ async def test_updates_replace_every_setting(
         clock.now,
     )
     assert (updated.name, updated.description) == ("renamed", None)
-    assert updated.vector_ingestion == none
+    assert updated.vector_ingestion == none  # left out: unchanged
     assert updated.data_deletion_policy is DataDeletionPolicy.RETAIN
     assert access.checked == ["docs"]  # the location did not change
     assert await service.get(KB.id, ds.id) == updated
+
+    assert await service.update(KB.id, ds.id, settings(vector_ingestion=none)) is not None
+    with pytest.raises(InvalidInputError, match="cannot change"):
+        await service.update(
+            KB.id, ds.id, settings(vector_ingestion=VectorIngestionConfiguration())
+        )
+    assert (await service.get(KB.id, ds.id)).vector_ingestion == none
 
 
 async def test_a_changed_location_is_checked_again(

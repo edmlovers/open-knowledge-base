@@ -208,7 +208,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name, or is not active",
+            "description": "The knowledge base already has a data source of that name or covering an overlapping location, or is not active",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,7 +321,7 @@
           "data-sources"
         ],
         "summary": "Replaces a data source's settings.",
-        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation.",
+        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation. The parsing and chunking configuration cannot change: create a new data source with the new one, then delete this one.",
         "operationId": "updateDataSource",
         "parameters": [
           {
@@ -369,7 +369,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or the bucket cannot be listed",
+            "description": "Invalid request, a bucket that cannot be listed, or a changed parsing or chunking configuration",
             "content": {
               "application/json": {
                 "schema": {
@@ -389,7 +389,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name or is not active, or the data source is being deleted",
+            "description": "The knowledge base already has a data source of that name or covering an overlapping location, or is not active, or the data source is being deleted",
             "content": {
               "application/json": {
                 "schema": {
@@ -1132,8 +1132,15 @@
             "$ref": "#/components/schemas/DataSourceConfiguration"
           },
           "vectorIngestionConfiguration": {
-            "$ref": "#/components/schemas/VectorIngestionConfiguration",
-            "description": "How documents are parsed and chunked. A change re-indexes every document on the next sync."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VectorIngestionConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How documents are parsed and chunked; the defaults if left out. Fixed when the data source is created: an update may repeat it or leave it out. To change it, create a new data source and delete this one."
           },
           "dataDeletionPolicy": {
             "$ref": "#/components/schemas/DataDeletionPolicy",
@@ -1148,7 +1155,7 @@
           "dataSourceConfiguration"
         ],
         "title": "DataSourceRequest",
-        "description": "Every setting of a data source. An update replaces all of them."
+        "description": "Every setting of a data source. An update replaces all of them but\n`vectorIngestionConfiguration`, which is fixed at creation."
       },
       "DataSourceStatus": {
         "type": "string",

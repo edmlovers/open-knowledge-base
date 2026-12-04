@@ -35,15 +35,17 @@ router = APIRouter(tags=[TAG])
 
 
 class DataSourceRequest(ApiModel):
-    """Every setting of a data source. An update replaces all of them."""
+    """Every setting of a data source. An update replaces all of them but
+    `vectorIngestionConfiguration`, which is fixed at creation."""
 
     name: DataSourceName
     description: Description = None
     data_source_configuration: DataSourceConfiguration
-    vector_ingestion_configuration: VectorIngestionConfiguration = Field(
-        default_factory=VectorIngestionConfiguration,
-        description="How documents are parsed and chunked. A change re-indexes every "
-        "document on the next sync.",
+    vector_ingestion_configuration: VectorIngestionConfiguration | None = Field(
+        default=None,
+        description="How documents are parsed and chunked; the defaults if left out. "
+        "Fixed when the data source is created: an update may repeat it or leave it out. "
+        "To change it, create a new data source and delete this one.",
     )
     data_deletion_policy: DataDeletionPolicy = Field(
         default=DataDeletionPolicy.DELETE,
@@ -129,7 +131,10 @@ _INVALID = (
         (HTTPStatus.NOT_FOUND, "No such knowledge base"),
         (
             HTTPStatus.CONFLICT,
-            ("The knowledge base already has a data source of that name, or is not active"),
+            (
+                "The knowledge base already has a data source of that name or covering an "
+                "overlapping location, or is not active"
+            ),
         ),
     ),
 )
@@ -168,16 +173,24 @@ async def get_data_source(
     operation_id="updateDataSource",
     summary="Replaces a data source's settings.",
     description="The new settings apply from the next sync. A changed connection, bucket or "
-    "prefix is checked as on creation.",
+    "prefix is checked as on creation. The parsing and chunking configuration cannot "
+    "change: create a new data source with the new one, then delete this one.",
     response_description="The updated data source",
     responses=error_responses(
-        _INVALID,
+        (
+            HTTPStatus.BAD_REQUEST,
+            (
+                "Invalid request, a bucket that cannot be listed, or a changed parsing or "
+                "chunking configuration"
+            ),
+        ),
         (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
         (
             HTTPStatus.CONFLICT,
             (
-                "The knowledge base already has a data source of that name or is not "
-                "active, or the data source is being deleted"
+                "The knowledge base already has a data source of that name or covering "
+                "an overlapping location, or is not active, or the data source is being "
+                "deleted"
             ),
         ),
     ),

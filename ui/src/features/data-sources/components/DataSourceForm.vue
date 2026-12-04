@@ -77,6 +77,8 @@ const {
   dataDeletionPolicy,
 } = toRefs(reactive(initialState()))
 const touched = reactive({ name: false, bucket: false })
+/** Parsing and chunking are fixed once the data source exists. */
+const editing = props.initial !== undefined
 
 const errors = computed(() => ({
   name: touched.name ? nameError(name.value) : undefined,
@@ -121,7 +123,7 @@ function submit() {
         inclusionPrefixes: inclusionPrefix.value ? [inclusionPrefix.value] : [],
       },
     },
-    vectorIngestionConfiguration: {
+    vectorIngestionConfiguration: editing ? undefined : {
       parsingConfiguration: { parsingStrategy: parsingStrategy.value },
       chunkingConfiguration:
         chunkingStrategy.value === 'NONE'
@@ -203,13 +205,17 @@ function submit() {
 
     <NCard title="Parsing and chunking" class="section">
       <NText depth="3" class="hint">
-        Changing these re-indexes every document of the data source on the next sync.
+        <template v-if="editing">
+          These cannot change. To parse or chunk differently, create a new data source with the
+          new settings, then delete this one.
+        </template>
+        <template v-else>These cannot change once the data source is created.</template>
       </NText>
       <NFormItem label="Parsing strategy">
-        <NSelect v-model:value="parsingStrategy" :options="parsingOptions" />
+        <NSelect v-model:value="parsingStrategy" :options="parsingOptions" :disabled="editing" />
       </NFormItem>
       <NFormItem label="Chunking strategy">
-        <NRadioGroup v-model:value="chunkingStrategy">
+        <NRadioGroup v-model:value="chunkingStrategy" :disabled="editing">
           <NSpace vertical>
             <NRadio value="FIXED_SIZE">Fixed-size chunking</NRadio>
             <NRadio value="NONE">No chunking: each document is one chunk</NRadio>
@@ -218,10 +224,20 @@ function submit() {
       </NFormItem>
       <NGrid v-if="chunkingStrategy === 'FIXED_SIZE'" :cols="2" :x-gap="16">
         <NGi><NFormItem label="Max tokens per chunk">
-          <NInputNumber v-model:value="maxTokens" :min="1" :max="MAX_TOKENS_LIMIT" />
+          <NInputNumber
+            v-model:value="maxTokens"
+            :min="1"
+            :max="MAX_TOKENS_LIMIT"
+            :disabled="editing"
+          />
         </NFormItem></NGi>
         <NGi><NFormItem label="Overlap between chunks (%)">
-          <NInputNumber v-model:value="overlapPercentage" :min="0" :max="MAX_OVERLAP" />
+          <NInputNumber
+            v-model:value="overlapPercentage"
+            :min="0"
+            :max="MAX_OVERLAP"
+            :disabled="editing"
+          />
         </NFormItem></NGi>
       </NGrid>
     </NCard>
