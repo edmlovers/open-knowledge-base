@@ -14,6 +14,7 @@ import {
   NText,
   useMessage,
 } from 'naive-ui'
+import { useS3Connections } from '@/features/catalog/api'
 import { formatDate } from '@/features/knowledge-bases/labels'
 import { type DataSource, useDataSources, useDeleteDataSource } from '../api'
 
@@ -24,6 +25,11 @@ const message = useMessage()
 const kbId = computed(() => props.knowledgeBaseId)
 const query = useDataSources(kbId)
 const remove = useDeleteDataSource(kbId)
+const connections = useS3Connections()
+
+function connectionName(id: string): string {
+  return connections.data.value?.find((c) => c.id === id)?.displayName ?? id
+}
 
 const statusTag: Record<DataSource['status'], { label: string; type: 'success' | 'warning' | 'error' }> = {
   AVAILABLE: { label: 'Available', type: 'success' },
@@ -35,7 +41,7 @@ function location(ds: DataSource): string {
   const s3 = ds.dataSourceConfiguration.s3Configuration
   const prefixes = s3.inclusionPrefixes ?? []
   const where = prefixes.length > 0 ? prefixes.map((p) => `s3://${s3.bucketName}/${p}`).join(', ') : `s3://${s3.bucketName}`
-  return s3.endpointUrl ? `${where} (${s3.endpointUrl})` : where
+  return `${where} (${connectionName(s3.connectionId)})`
 }
 
 function chunking(ds: DataSource): string {

@@ -1,7 +1,7 @@
 """The server configuration file (TOML).
 
 The file is where the admin declares **which options exist**: providers, the
-embedding/rerank model catalog and vector store connections. Users pick from
+embedding/rerank model catalog, vector store connections and S3 connections. Users pick from
 this catalog in the UI when they create a knowledge base.
 
 Secrets are never written in the file: only the name of the environment
@@ -12,8 +12,16 @@ import ipaddress
 import tomllib
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from okb.core.errors import ConfigError
 
@@ -124,6 +132,47 @@ class PgvectorStoreConfig(_Strict):
 type VectorStoreConfig = PgvectorStoreConfig
 
 
+class S3ConnectionConfig(_Strict):
+    """An S3 service data sources read from: AWS S3 or an S3-compatible one
+    (MinIO, R2, ...). Users pick a connection by id; they never see its URL or
+    credentials."""
+
+    endpoint_url: str | None = None
+    """For S3-compatible services. `None` = AWS S3."""
+    region: str | None = None
+    """`None` = `AWS_REGION` / `AWS_DEFAULT_REGION`, else `us-east-1`."""
+    access_key_id_env: str | None = None
+    """Environment variable holding the access key id. Without it and
+    `secret_access_key_env`, botocore's default chain finds credentials
+    (profiles, instance roles, ...)."""
+    secret_access_key_env: str | None = None
+    session_token_env: str | None = None
+    ca_bundle: str | None = None
+    """A PEM file of extra CA certificates to trust, for a service behind a
+    private CA."""
+    display_name: str | None = None
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def _check_endpoint_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        url = urlsplit(value)
+        if url.scheme not in {"http", "https"} or not url.hostname:
+            raise ValueError("must be an http:// or https:// URL")
+        if url.query or url.fragment or url.username or url.password:
+            raise ValueError("must not carry a query, a fragment or credentials")
+        return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def _check_keys(self) -> Self:
+        if (self.access_key_id_env is None) != (self.secret_access_key_env is None):
+            raise ValueError("set both access_key_id_env and secret_access_key_env, or neither")
+        if self.session_token_env is not None and self.access_key_id_env is None:
+            raise ValueError("session_token_env needs access_key_id_env")
+        return self
+
+
 class AppConfig(_Strict):
     version: int
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -132,6 +181,7 @@ class AppConfig(_Strict):
     embedding_models: list[EmbeddingModelConfig] = Field(default_factory=list)
     rerank_models: list[RerankModelConfig] = Field(default_factory=list)
     vector_stores: dict[str, VectorStoreConfig] = Field(default_factory=dict)
+    s3_connections: dict[str, S3ConnectionConfig] = Field(default_factory=dict)
 
     @classmethod
     def from_toml_str(cls, text: str) -> Self:

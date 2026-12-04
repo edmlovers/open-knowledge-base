@@ -107,12 +107,21 @@ class S3Server:
 
     @property
     def env(self) -> dict[str, str]:
-        """okb's environment for these credentials."""
+        """okb's environment for the keys `connection_toml` names."""
         return {
-            "AWS_ACCESS_KEY_ID": self.access_key,
-            "AWS_SECRET_ACCESS_KEY": self.secret_key,
-            "AWS_CA_BUNDLE": self.ca_bundle,
+            "S3_TEST_ACCESS_KEY_ID": self.access_key,
+            "S3_TEST_SECRET_ACCESS_KEY": self.secret_key,
         }
+
+    def connection_toml(self, connection_id: str = "test") -> str:
+        """An `[s3_connections.*]` entry for this server."""
+        return (
+            f"[s3_connections.{connection_id}]\n"
+            f'endpoint_url = "{self.endpoint_url}"\n'
+            'access_key_id_env = "S3_TEST_ACCESS_KEY_ID"\n'
+            'secret_access_key_env = "S3_TEST_SECRET_ACCESS_KEY"\n'
+            f'ca_bundle = "{self.ca_bundle}"\n'
+        )
 
     def create_bucket(self, name: str) -> None:
         client = botocore_session().create_client(

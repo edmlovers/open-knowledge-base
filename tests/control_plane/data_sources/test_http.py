@@ -25,8 +25,12 @@ def env(app_db_url: str, vector_db_url: str, s3_server: S3Server) -> dict[str, s
 
 
 @pytest.fixture
-def client(stub_embedder: StubEmbedder, env: dict[str, str]) -> Iterator[TestClient]:
-    config = AppConfig.from_toml_str(TOML.format(url=stub_embedder.url))
+def client(
+    stub_embedder: StubEmbedder, s3_server: S3Server, env: dict[str, str]
+) -> Iterator[TestClient]:
+    config = AppConfig.from_toml_str(
+        TOML.format(url=stub_embedder.url) + s3_server.connection_toml()
+    )
     migrate(config, env)
     with psycopg.connect(env["VECTOR_DATABASE_URL"], autocommit=True) as conn:
         conn.execute("CREATE EXTENSION vector")
@@ -51,16 +55,16 @@ def kb_id(client: TestClient) -> str:
     return str(res.json()["knowledgeBaseId"])
 
 
-def body(bucket: str, s3_server: S3Server, **change: Any) -> dict[str, Any]:
+def body(bucket: str, _s3_server: S3Server, **change: Any) -> dict[str, Any]:
     request: dict[str, Any] = {
         "name": "s3-docs",
         "description": "Product docs",
         "dataSourceConfiguration": {
             "type": "S3",
             "s3Configuration": {
+                "connectionId": "test",
                 "bucketName": bucket,
                 "inclusionPrefixes": ["docs/"],
-                "endpointUrl": s3_server.endpoint_url,
             },
         },
     }
@@ -82,10 +86,9 @@ def test_creates_lists_gets_updates_and_deletes(
     assert ds["dataSourceConfiguration"] == {
         "type": "S3",
         "s3Configuration": {
+            "connectionId": "test",
             "bucketName": bucket,
             "inclusionPrefixes": ["docs/"],
-            "endpointUrl": s3_server.endpoint_url,
-            "region": None,
         },
     }
     assert ds["vectorIngestionConfiguration"] == {
@@ -135,11 +138,21 @@ def test_creates_lists_gets_updates_and_deletes(
         ({"name": "bad name"}, "name: String should match pattern"),
         ({"bogus": 1}, "bogus: Extra inputs are not permitted"),
         (
-            {"dataSourceConfiguration": {"type": "S3", "s3Configuration": {"bucketName": ""}}},
+            {
+                "dataSourceConfiguration": {
+                    "type": "S3",
+                    "s3Configuration": {"connectionId": "test", "bucketName": ""},
+                }
+            },
             "bucketName: Value error, enter the bucket name",
         ),
         (
-            {"dataSourceConfiguration": {"type": "WEB", "s3Configuration": {"bucketName": "b"}}},
+            {
+                "dataSourceConfiguration": {
+                    "type": "WEB",
+                    "s3Configuration": {"connectionId": "test", "bucketName": "b"},
+                }
+            },
             "type: Input should be 'S3'",
         ),
         (
@@ -188,10 +201,15 @@ def test_rejects_a_bucket_the_server_cannot_list(
     sources = f"/v1/knowledge-bases/{kb_id}/data-sources"
     res = client.post(sources, json=body("no-such-bucket", s3_server))
     assert res.status_code == 400
-    assert res.json()["message"] == (
-        f"bucket 'no-such-bucket' at {s3_server.endpoint_url} does not exist"
-    )
+    assert res.json()["message"] == "bucket 'no-such-bucket' on S3 connection 'test' does not exist"
     assert client.get(sources).json() == {"items": []}
+
+
+def test_rejects_an_unknown_connection(client: TestClient, kb_id: str, s3_server: S3Server) -> None:
+    request = body("docs", s3_server)
+    request["dataSourceConfiguration"]["s3Configuration"]["connectionId"] = "elsewhere"
+    res = client.post(f"/v1/knowledge-bases/{kb_id}/data-sources", json=request)
+    assert (res.status_code, res.json()["message"]) == (400, "unknown S3 connection 'elsewhere'")
 
 
 def test_an_update_to_an_unlistable_bucket_changes_nothing(

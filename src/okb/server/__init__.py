@@ -114,7 +114,7 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     app.state.data_sources = DataSourceService(
         knowledge_bases=knowledge_bases,
         repository=PgDataSources(app_db.pool),
-        source_access=S3Access.from_env(env),
+        source_access=S3Access.from_config(config, env),
     )
     app.include_router(knowledge_bases_http.router, prefix="/v1")
     app.include_router(data_sources_http.router, prefix="/v1")

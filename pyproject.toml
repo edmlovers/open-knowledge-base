@@ -89,7 +89,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "src/okb/cli.py" = ["T20"]
-"tests/**" = ["S101", "PLR2004", "FBT"]
+"tests/**" = ["S101", "S106", "PLR2004", "FBT"]  # S106: fake keys and variable names
 
 [tool.ruff.lint.isort]
 known-first-party = ["okb", "tests"]

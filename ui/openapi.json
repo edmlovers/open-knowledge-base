@@ -151,7 +151,7 @@
           "data-sources"
         ],
         "summary": "Adds a data source to a knowledge base.",
-        "description": "Checks that the server can list the bucket (under each prefix) with its own credentials. Nothing is synced until a sync is started.",
+        "description": "Checks that the bucket can be listed (under each prefix) through the chosen S3 connection. Nothing is synced until a sync is started.",
         "operationId": "createDataSource",
         "parameters": [
           {
@@ -188,7 +188,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, the server cannot list the bucket, or the knowledge base is not active",
+            "description": "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,7 +321,7 @@
           "data-sources"
         ],
         "summary": "Replaces a data source's settings.",
-        "description": "The new settings apply from the next sync. A changed bucket, endpoint, region or prefix is checked as on creation.",
+        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation.",
         "operationId": "updateDataSource",
         "parameters": [
           {
@@ -369,7 +369,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, the server cannot list the bucket, or the knowledge base is not active",
+            "description": "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
             "content": {
               "application/json": {
                 "schema": {
@@ -504,6 +504,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VectorStoreList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/s3-connections": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lists the S3 connections a data source can read from.",
+        "description": "Only ids and names: endpoints and credentials stay in the config file.",
+        "operationId": "listS3Connections",
+        "responses": {
+          "200": {
+            "description": "The declared S3 connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3ConnectionList"
                 }
               }
             }
@@ -834,17 +856,6 @@
         ],
         "title": "EmbeddingModelList"
       },
-      "EndpointUrl": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "The service's URL, for S3-compatible services such as MinIO or R2. Leave out for AWS S3."
-      },
       "ErrorBody": {
         "properties": {
           "message": {
@@ -1071,18 +1082,6 @@
         ],
         "title": "ParsingStrategy"
       },
-      "Region": {
-        "anyOf": [
-          {
-            "type": "string",
-            "pattern": "^[a-z0-9-]{1,32}$"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "e.g. `us-east-1`. Leave out to use the server's default region."
-      },
       "RerankModel": {
         "properties": {
           "id": {
@@ -1121,6 +1120,11 @@
       },
       "S3Configuration": {
         "properties": {
+          "connectionId": {
+            "type": "string",
+            "title": "Connectionid",
+            "description": "Where the bucket is: an id from `GET /v1/s3-connections`."
+          },
           "bucketName": {
             "$ref": "#/components/schemas/BucketName"
           },
@@ -1132,21 +1136,52 @@
             "maxItems": 10,
             "title": "Inclusionprefixes",
             "description": "Only objects whose keys start with one of these are ingested. Empty: the whole bucket."
-          },
-          "endpointUrl": {
-            "$ref": "#/components/schemas/EndpointUrl"
-          },
-          "region": {
-            "$ref": "#/components/schemas/Region"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "connectionId",
           "bucketName"
         ],
         "title": "S3Configuration",
-        "description": "Where the documents are. Credentials are the server's own (the standard\nAWS environment variables or credential chain), never stored here."
+        "description": "Where the documents are. The connection, declared by the admin in the\nconfig file, holds the endpoint and credentials; nothing secret is stored\nwith the data source."
+      },
+      "S3Connection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "displayName"
+        ],
+        "title": "S3Connection"
+      },
+      "S3ConnectionList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/S3Connection"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "S3ConnectionList"
       },
       "S3Prefix": {
         "type": "string",

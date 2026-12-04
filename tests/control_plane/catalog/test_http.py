@@ -51,3 +51,14 @@ def test_lists_vector_stores(client: TestClient) -> None:
             }
         ]
     }
+
+
+def test_lists_s3_connections_without_endpoints_or_keys(client: TestClient) -> None:
+    body = get(client, "/v1/s3-connections")
+    assert body == {
+        "items": [
+            {"id": "aws", "displayName": "AWS S3"},
+            {"id": "minio", "displayName": "Local MinIO"},
+        ]
+    }
+    assert "MINIO_" not in str(body)

@@ -1,8 +1,8 @@
 """HTTP routes of data sources, under `/v1/knowledge-bases/{knowledgeBaseId}`.
 
 Shaped after Bedrock's `CreateDataSource` / `UpdateDataSource`: the same
-`dataSourceConfiguration` and `vectorIngestionConfiguration`, with a bucket
-name and an optional endpoint in place of a bucket ARN, and no IAM.
+`dataSourceConfiguration` and `vectorIngestionConfiguration`, with an S3
+connection id and a bucket name in place of a bucket ARN, and no IAM.
 """
 
 import uuid
@@ -112,7 +112,7 @@ _ONE = _COLLECTION + "/{dataSourceId}"
 
 _INVALID = (
     HTTPStatus.BAD_REQUEST,
-    "Invalid request, the server cannot list the bucket, or the knowledge base is not active",
+    "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
 )
 
 
@@ -120,8 +120,8 @@ _INVALID = (
     _COLLECTION,
     operation_id="createDataSource",
     summary="Adds a data source to a knowledge base.",
-    description="Checks that the server can list the bucket (under each prefix) with its "
-    "own credentials. Nothing is synced until a sync is started.",
+    description="Checks that the bucket can be listed (under each prefix) through the chosen "
+    "S3 connection. Nothing is synced until a sync is started.",
     status_code=HTTPStatus.CREATED,
     response_description="The data source",
     responses=error_responses(
@@ -164,8 +164,8 @@ async def get_data_source(
     _ONE,
     operation_id="updateDataSource",
     summary="Replaces a data source's settings.",
-    description="The new settings apply from the next sync. A changed bucket, endpoint, "
-    "region or prefix is checked as on creation.",
+    description="The new settings apply from the next sync. A changed connection, bucket or "
+    "prefix is checked as on creation.",
     response_description="The updated data source",
     responses=error_responses(
         _INVALID,

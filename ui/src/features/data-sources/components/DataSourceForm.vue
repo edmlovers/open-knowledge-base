@@ -20,6 +20,7 @@ import {
   NSpace,
   NText,
 } from 'naive-ui'
+import { useS3Connections } from '@/features/catalog/api'
 import type { DataSource, DataSourceRequest } from '../api'
 import {
   DEFAULT_MAX_TOKENS,
@@ -28,10 +29,8 @@ import {
   MAX_PREFIXES,
   MAX_TOKENS_LIMIT,
   bucketError,
-  endpointError,
   nameError,
   prefixesError,
-  regionError,
 } from '../rules'
 
 const props = defineProps<{
@@ -56,8 +55,7 @@ function initialState() {
     description: ds?.description ?? '',
     bucketName: s3?.bucketName ?? '',
     inclusionPrefixes: [...(s3?.inclusionPrefixes ?? [])],
-    endpointUrl: s3?.endpointUrl ?? '',
-    region: s3?.region ?? '',
+    connectionId: (s3?.connectionId ?? null) as string | null,
     parsingStrategy: ds?.vectorIngestionConfiguration.parsingConfiguration?.parsingStrategy ?? 'NATIVE',
     chunkingStrategy: (chunking?.chunkingStrategy ?? 'FIXED_SIZE') as Chunking,
     maxTokens: fixed?.fixedSizeChunkingConfiguration?.maxTokens ?? DEFAULT_MAX_TOKENS,
@@ -72,8 +70,7 @@ const {
   description,
   bucketName,
   inclusionPrefixes,
-  endpointUrl,
-  region,
+  connectionId,
   parsingStrategy,
   chunkingStrategy,
   maxTokens,
@@ -86,8 +83,6 @@ const errors = computed(() => ({
   name: touched.name ? nameError(name.value) : undefined,
   bucket: touched.bucket ? bucketError(bucketName.value) : undefined,
   prefixes: prefixesError(inclusionPrefixes.value),
-  endpoint: endpointError(endpointUrl.value),
-  region: regionError(region.value),
 }))
 
 const valid = computed(
@@ -95,10 +90,14 @@ const valid = computed(
     nameError(name.value) === undefined &&
     bucketError(bucketName.value) === undefined &&
     errors.value.prefixes === undefined &&
-    errors.value.endpoint === undefined &&
-    errors.value.region === undefined &&
+    connectionId.value !== null &&
     (chunkingStrategy.value === 'NONE' ||
       (maxTokens.value !== null && overlapPercentage.value !== null)),
+)
+
+const connections = useS3Connections()
+const connectionOptions = computed(() =>
+  (connections.data.value ?? []).map((c) => ({ value: c.id, label: c.displayName })),
 )
 
 const parsingOptions = [{ value: 'NATIVE', label: 'Built-in parsers (txt, md, html, csv, docx, pdf)' }]
@@ -111,17 +110,16 @@ function optional(value: string): string | null {
 function submit() {
   touched.name = true
   touched.bucket = true
-  if (!valid.value || props.pending) return
+  if (!valid.value || props.pending || connectionId.value === null) return
   emit('submit', {
     name: name.value,
     description: optional(description.value),
     dataSourceConfiguration: {
       type: 'S3',
       s3Configuration: {
+        connectionId: connectionId.value,
         bucketName: bucketName.value,
         inclusionPrefixes: [...inclusionPrefixes.value],
-        endpointUrl: optional(endpointUrl.value),
-        region: optional(region.value),
       },
     },
     vectorIngestionConfiguration: {
@@ -165,9 +163,29 @@ function submit() {
 
     <NCard title="S3 location" class="section">
       <NText depth="3" class="hint">
-        The server reads the bucket with its own credentials, and checks that it can list it when
-        you save.
+        The bucket is read through an S3 connection the admin declared in the config file. Saving
+        checks that the bucket can be listed through it.
       </NText>
+      <NFormItem label="S3 connection">
+        <NSelect
+          v-model:value="connectionId"
+          :options="connectionOptions"
+          :loading="connections.isPending.value"
+          placeholder="Select a connection"
+        />
+      </NFormItem>
+      <NAlert v-if="connections.isError.value" type="error" class="section">
+        Cannot load the S3 connections.
+        <NButton text type="primary" @click="connections.refetch()">Try again</NButton>
+      </NAlert>
+      <NAlert
+        v-else-if="connections.data.value?.length === 0"
+        type="warning"
+        class="section"
+      >
+        No S3 connection is configured. Ask the admin to add one under
+        <code>[s3_connections]</code> in the config file.
+      </NAlert>
       <NFormItem
         label="Bucket name"
         :validation-status="errors.bucket ? 'error' : undefined"
@@ -189,22 +207,6 @@ function submit() {
           <template #create-button-default>Add prefix</template>
         </NDynamicInput>
       </NFormItem>
-      <NGrid :cols="2" :x-gap="16">
-        <NGi><NFormItem
-          label="Endpoint URL - optional"
-          :validation-status="errors.endpoint ? 'error' : undefined"
-          :feedback="errors.endpoint ?? 'For MinIO, R2 or another S3-compatible service.'"
-        >
-          <NInput v-model:value="endpointUrl" placeholder="http://minio:9000" />
-        </NFormItem></NGi>
-        <NGi><NFormItem
-          label="Region - optional"
-          :validation-status="errors.region ? 'error' : undefined"
-          :feedback="errors.region ?? 'Leave empty for the server default.'"
-        >
-          <NInput v-model:value="region" placeholder="us-east-1" />
-        </NFormItem></NGi>
-      </NGrid>
     </NCard>
 
     <NCard title="Parsing and chunking" class="section">

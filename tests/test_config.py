@@ -72,3 +72,36 @@ def test_rejects_wrongly_typed_values_instead_of_coercing(value: str) -> None:
 def test_rejects_version_as_string() -> None:
     with pytest.raises(ConfigError, match="version"):
         AppConfig.from_toml_str(MINIMAL.replace("version = 1", 'version = "1"'))
+
+
+def test_reads_s3_connections() -> None:
+    config = AppConfig.from_toml_str(
+        MINIMAL
+        + """
+[s3_connections.minio]
+endpoint_url = "http://127.0.0.1:9000/"
+access_key_id_env = "K"
+secret_access_key_env = "S"
+"""
+    )
+    minio = config.s3_connections["minio"]
+    assert (minio.endpoint_url, minio.access_key_id_env, minio.region) == (
+        "http://127.0.0.1:9000",
+        "K",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('endpoint_url = "minio:9000"', "must be an http:// or https:// URL"),
+        ('endpoint_url = "http://user:pw@minio:9000"', "must not carry"),
+        ('access_key_id_env = "K"', "set both access_key_id_env and secret_access_key_env"),
+        ('session_token_env = "T"', "session_token_env needs access_key_id_env"),
+        ('url = "http://x"', "Extra inputs are not permitted"),
+    ],
+)
+def test_rejects_bad_s3_connections(entry: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        AppConfig.from_toml_str(MINIMAL + f"[s3_connections.bad]\n{entry}\n")

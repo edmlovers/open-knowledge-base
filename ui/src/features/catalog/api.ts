@@ -44,3 +44,17 @@ export function useVectorStores() {
     },
   })
 }
+
+export type S3Connection = Schemas['S3Connection']
+
+export function useS3Connections() {
+  return useQuery({
+    ...options,
+    queryKey: ['catalog', 's3-connections'],
+    queryFn: async () => {
+      const { data, error } = await api.GET('/v1/s3-connections')
+      if (data === undefined) throw new Error(errorMessage(error, 'Cannot load S3 connections'))
+      return data.items
+    },
+  })
+}

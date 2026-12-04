@@ -8,7 +8,6 @@ import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
-from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints
 
@@ -124,34 +123,6 @@ type BucketName = Annotated[
 type S3Prefix = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
-def _check_endpoint_url(value: str | None) -> str | None:
-    if value is None:
-        return None
-    url = urlsplit(value)
-    if url.scheme not in {"http", "https"} or not url.hostname:
-        raise ValueError("must be an http:// or https:// URL")
-    if url.query or url.fragment or url.username or url.password:
-        raise ValueError("must not carry a query, a fragment or credentials")
-    return value.rstrip("/")
-
-
-type EndpointUrl = Annotated[
-    str | None,
-    BeforeValidator(_blank_to_none),
-    AfterValidator(_check_endpoint_url),
-    Field(
-        description="The service's URL, for S3-compatible services such as MinIO or R2. "
-        "Leave out for AWS S3."
-    ),
-]
-
-type Region = Annotated[
-    Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,32}$")] | None,
-    BeforeValidator(_blank_to_none),
-    Field(description="e.g. `us-east-1`. Leave out to use the server's default region."),
-]
-
-
 def _unique(values: list[str]) -> list[str]:
     if len(set(values)) != len(values):
         raise ValueError("prefixes must be unique")
@@ -159,9 +130,13 @@ def _unique(values: list[str]) -> list[str]:
 
 
 class S3Configuration(ApiModel, frozen=True):
-    """Where the documents are. Credentials are the server's own (the standard
-    AWS environment variables or credential chain), never stored here."""
+    """Where the documents are. The connection, declared by the admin in the
+    config file, holds the endpoint and credentials; nothing secret is stored
+    with the data source."""
 
+    connection_id: str = Field(
+        description="Where the bucket is: an id from `GET /v1/s3-connections`."
+    )
     bucket_name: BucketName
     inclusion_prefixes: Annotated[list[S3Prefix], AfterValidator(_unique)] = Field(
         default_factory=list,
@@ -169,8 +144,6 @@ class S3Configuration(ApiModel, frozen=True):
         description="Only objects whose keys start with one of these are ingested. "
         "Empty: the whole bucket.",
     )
-    endpoint_url: EndpointUrl = None
-    region: Region = None
 
 
 class DataSourceType(StrEnum):

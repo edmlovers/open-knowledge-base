@@ -3,7 +3,6 @@
 export { DESCRIPTION_MAX, nameError } from '@/features/knowledge-bases/rules'
 
 const BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
-const REGION_PATTERN = /^[a-z0-9-]{1,32}$/
 
 export const MAX_PREFIXES = 10
 
@@ -18,27 +17,6 @@ export function prefixesError(prefixes: string[]): string | undefined {
   if (prefixes.some((p) => p.length > 1024)) return 'A prefix has at most 1024 characters'
   if (new Set(prefixes).size !== prefixes.length) return 'Each prefix may appear once'
   if (prefixes.length > MAX_PREFIXES) return `Use at most ${MAX_PREFIXES} prefixes`
-  return undefined
-}
-
-export function endpointError(endpoint: string): string | undefined {
-  if (endpoint.trim().length === 0) return undefined
-  let url: URL
-  try {
-    url = new URL(endpoint.trim())
-  } catch {
-    return 'Enter a URL such as http://minio:9000'
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Use http:// or https://'
-  if (url.username || url.password || url.search || url.hash) {
-    return 'Leave out credentials, query and fragment'
-  }
-  return undefined
-}
-
-export function regionError(region: string): string | undefined {
-  if (region.trim().length === 0) return undefined
-  if (!REGION_PATTERN.test(region.trim())) return 'Use lowercase letters, digits and -'
   return undefined
 }
 

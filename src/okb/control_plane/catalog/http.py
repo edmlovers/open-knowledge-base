@@ -35,6 +35,15 @@ class VectorStore(ApiOutput):
     capabilities: VectorStoreCapabilities
 
 
+class S3Connection(ApiOutput):
+    id: str
+    display_name: str
+
+
+class S3ConnectionList(ApiOutput):
+    items: list[S3Connection]
+
+
 class EmbeddingModelList(ApiOutput):
     items: list[EmbeddingModel]
 
@@ -99,4 +108,17 @@ def list_vector_stores(service: Service) -> VectorStoreList:
             )
             for s in service.vector_stores()
         ]
+    )
+
+
+@router.get(
+    "/s3-connections",
+    operation_id="listS3Connections",
+    summary="Lists the S3 connections a data source can read from.",
+    description="Only ids and names: endpoints and credentials stay in the config file.",
+    response_description="The declared S3 connections",
+)
+def list_s3_connections(service: Service) -> S3ConnectionList:
+    return S3ConnectionList(
+        items=[S3Connection(id=c.id, display_name=c.display_name) for c in service.s3_connections()]
     )

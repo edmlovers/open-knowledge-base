@@ -141,7 +141,7 @@ def settings(bucket: str = "docs", **change: Any) -> DataSourceSettings:
         {
             "name": "s3-docs",
             "configuration": DataSourceConfiguration.model_validate(
-                {"s3Configuration": {"bucketName": bucket}}
+                {"s3Configuration": {"connectionId": "aws", "bucketName": bucket}}
             ),
         }
         | change
@@ -286,14 +286,13 @@ async def test_an_update_racing_a_delete_is_not_found(
 @pytest.mark.parametrize(
     "s3",
     [
-        {"bucketName": ""},
-        {"bucketName": "Upper_Case"},
-        {"bucketName": "docs", "inclusionPrefixes": [""]},
-        {"bucketName": "docs", "inclusionPrefixes": ["a/", "a/"]},
-        {"bucketName": "docs", "endpointUrl": "s3.local:9000"},
-        {"bucketName": "docs", "endpointUrl": "http://user:pw@s3.local:9000"},
-        {"bucketName": "docs", "region": "US East"},
-        {"bucket": "docs"},
+        {"connectionId": "aws", "bucketName": ""},
+        {"connectionId": "aws", "bucketName": "Upper_Case"},
+        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": [""]},
+        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": ["a/", "a/"]},
+        {"connectionId": "aws", "bucketName": "docs", "endpointUrl": "http://s3.local:9000"},
+        {"bucketName": "docs"},
+        {"connectionId": "aws", "bucket": "docs"},
     ],
 )
 def test_an_invalid_location_cannot_be_built(s3: dict[str, Any]) -> None:
@@ -317,10 +316,5 @@ def test_an_invalid_chunking_configuration_cannot_be_built(chunking: dict[str, A
         VectorIngestionConfiguration.model_validate({"chunkingConfiguration": chunking})
 
 
-def test_blank_optional_fields_are_left_out() -> None:
-    configuration = DataSourceConfiguration.model_validate(
-        {"s3Configuration": {"bucketName": "docs", "endpointUrl": " ", "region": ""}}
-    )
-    s3 = configuration.s3_configuration
-    assert (s3.endpoint_url, s3.region) == (None, None)
+def test_a_blank_description_is_left_out() -> None:
     assert settings(description="  ").description is None
