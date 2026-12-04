@@ -250,7 +250,7 @@ async def test_unchanged_entries_pass(service: KnowledgeBaseService) -> None:
         {"query_prefix": "q: ", "document_prefix": "d: "},
     ],
 )
-async def test_fields_that_do_not_change_the_vectors_may_change(
+async def test_fields_outside_the_snapshot_do_not_block_startup(
     service: KnowledgeBaseService, change: dict[str, Any]
 ) -> None:
     check_embedding_models(config_with(**change), await stored(service, "a"))
