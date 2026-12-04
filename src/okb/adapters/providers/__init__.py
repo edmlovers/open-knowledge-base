@@ -1,6 +1,6 @@
-"""Provider adapters.
+"""Provider adapters, built on LiteLLM (`litellm_embeddings`).
 
-- `openai_compatible`: `EmbeddingProvider` over `/embeddings`, applying the
+- `openai_compatible` providers: embeddings over `/embeddings`, with the
   catalog's `query_prefix` / `document_prefix`.
 - Planned: `cohere` native embeddings (with `input_type`) and Cohere-style
   `/rerank` (Cohere, Jina, Voyage, TEI).
@@ -9,20 +9,11 @@
 import logging
 from collections.abc import Mapping
 
-from okb.adapters.providers.openai_compatible import (
-    MissingApiKey,
-    OpenAiCompatibleEmbedder,
-    OpenAiCompatibleOptions,
-)
+from okb.adapters.providers.litellm_embeddings import LiteLlmEmbedder, LiteLlmOptions, MissingApiKey
 from okb.config import AppConfig, CohereProvider, OpenaiCompatibleProvider
 from okb.core.embedding import EmbeddingProvider
 
-__all__ = [
-    "MissingApiKey",
-    "OpenAiCompatibleEmbedder",
-    "OpenAiCompatibleOptions",
-    "embedding_models",
-]
+__all__ = ["LiteLlmEmbedder", "LiteLlmOptions", "MissingApiKey", "embedding_models"]
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +29,12 @@ def embedding_models(config: AppConfig, env: Mapping[str, str]) -> dict[str, Emb
     for entry in config.embedding_models:
         match config.providers[entry.provider]:
             case OpenaiCompatibleProvider(base_url=base_url, api_key_env=key_env):
-                models[entry.id] = OpenAiCompatibleEmbedder(
-                    OpenAiCompatibleOptions(
-                        base_url=base_url,
-                        model=entry.model,
+                models[entry.id] = LiteLlmEmbedder(
+                    LiteLlmOptions(
+                        # LiteLLM's generic OpenAI-compatible route; the model
+                        # name after the prefix is sent as is.
+                        model=f"openai/{entry.model}",
+                        api_base=base_url,
                         api_key=_api_key(key_env, env),
                         query_prefix=entry.query_prefix,
                         document_prefix=entry.document_prefix,

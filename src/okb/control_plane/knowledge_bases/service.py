@@ -2,8 +2,9 @@
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
+
+from pydantic import BaseModel, Field
 
 from okb.config import AppConfig
 from okb.core.embedding import EmbeddingProvider, InputType
@@ -13,11 +14,11 @@ from okb.core.model import (
     EmbeddingSnapshot,
     FieldMapping,
     KnowledgeBase,
+    KnowledgeBaseDescription,
+    KnowledgeBaseName,
     KnowledgeBaseStatus,
     SearchType,
     StorageConfiguration,
-    validate_description,
-    validate_name,
 )
 from okb.core.repository import KnowledgeBaseRepository
 from okb.core.vector import IndexRef, IndexSpec, VectorStore
@@ -29,17 +30,18 @@ DIMENSION_PROBE = "okb dimension check"
 size."""
 
 
-@dataclass(frozen=True, slots=True)
-class CreateKnowledgeBase:
-    name: str
+class CreateKnowledgeBase(BaseModel, frozen=True, extra="forbid"):
+    """A valid request: an invalid name or description cannot be built."""
+
+    name: KnowledgeBaseName
     embedding_model_id: str
     """A catalog id."""
     vector_store_id: str
     """A catalog id."""
     table_name: str
     """A table the user created in that store."""
-    description: str | None = None
-    field_mapping: FieldMapping = field(default_factory=FieldMapping)
+    description: KnowledgeBaseDescription = None
+    field_mapping: FieldMapping = Field(default_factory=FieldMapping)
     default_search_type: SearchType = SearchType.SEMANTIC
 
 
@@ -74,13 +76,6 @@ class KnowledgeBaseService:
         so a call abandoned at any point leaves either nothing or a complete
         knowledge base.
         """
-        validate_name(request.name)
-        description = request.description
-        if description is not None and not description.strip():
-            description = None
-        if description is not None:
-            validate_description(description)
-
         model_id = request.embedding_model_id
         model = self._config.embedding_model(model_id)
         if model is None:
@@ -119,7 +114,7 @@ class KnowledgeBaseService:
         kb = KnowledgeBase(
             id=kb_id,
             name=request.name,
-            description=description,
+            description=request.description,
             embedding=EmbeddingSnapshot(
                 model_id=model_id, model=model.model, dimensions=model.dimensions
             ),

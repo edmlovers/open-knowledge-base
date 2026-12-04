@@ -6,12 +6,11 @@ a separate database from the app database.
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field, StringConstraints
 
 from okb.core.chunk import ChunkingConfiguration, FixedSizeChunkingConfiguration
-from okb.core.errors import InvalidInputError
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.parse import ParsingConfiguration
 from okb.core.schema import ApiOutput
@@ -65,41 +64,32 @@ class KnowledgeBaseStatus(StrEnum):
     FAILED = "FAILED"
 
 
-NAME_MAX_LEN = 100
-"""Longest knowledge base name, as in Bedrock's `CreateKnowledgeBase`."""
-
-DESCRIPTION_MAX_LEN = 200
-"""Longest knowledge base description, as in Bedrock's `CreateKnowledgeBase`."""
+def _blank_to_none(value: object) -> object:
+    return None if isinstance(value, str) and not value.strip() else value
 
 
-def validate_name(name: str) -> None:
-    """Checks a name against Bedrock's pattern `([0-9a-zA-Z][_-]?){1,100}`:
-    letters and digits, each optionally followed by a single `-` or `_`."""
-    groups = 0
-    prev_alnum = False
-    for c in name:
-        if c.isascii() and c.isalnum():
-            groups += 1
-            prev_alnum = True
-        elif c in "-_" and prev_alnum:
-            prev_alnum = False
-        else:
-            raise InvalidInputError(
-                "name may contain letters and digits, each optionally followed by a single - or _"
-            )
-    if not 1 <= groups <= NAME_MAX_LEN:
-        raise InvalidInputError(f"name must have 1 to {NAME_MAX_LEN} letters or digits")
+type KnowledgeBaseName = Annotated[
+    str,
+    StringConstraints(pattern=r"^([0-9a-zA-Z][_-]?){1,100}$"),
+    Field(
+        description="Letters and digits, each optionally followed by a single `-` or `_`; "
+        "up to 100 letters and digits. Unique within the instance."
+    ),
+]
+"""As in Bedrock's `CreateKnowledgeBase`."""
 
-
-def validate_description(description: str) -> None:
-    if len(description) > DESCRIPTION_MAX_LEN:
-        raise InvalidInputError(f"description must be at most {DESCRIPTION_MAX_LEN} characters")
+type KnowledgeBaseDescription = Annotated[
+    Annotated[str, StringConstraints(max_length=200)] | None,
+    BeforeValidator(_blank_to_none),
+    Field(description="Up to 200 characters. A blank description is no description."),
+]
+"""As in Bedrock's `CreateKnowledgeBase`."""
 
 
 class KnowledgeBase(ApiOutput, frozen=True):
     id: KnowledgeBaseId
-    name: str
-    description: str | None = None
+    name: KnowledgeBaseName
+    description: KnowledgeBaseDescription = None
     embedding: EmbeddingSnapshot
     """Immutable after creation."""
     storage: StorageConfiguration

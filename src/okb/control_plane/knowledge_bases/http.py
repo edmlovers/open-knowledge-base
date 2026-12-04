@@ -17,7 +17,12 @@ from okb.control_plane.knowledge_bases.service import CreateKnowledgeBase, Knowl
 from okb.core import model
 from okb.core.errors import NotFoundError
 from okb.core.ids import KnowledgeBaseId
-from okb.core.model import KnowledgeBaseStatus, SearchType
+from okb.core.model import (
+    KnowledgeBaseDescription,
+    KnowledgeBaseName,
+    KnowledgeBaseStatus,
+    SearchType,
+)
 from okb.core.schema import ApiModel, ApiOutput
 
 TAG = "knowledge-bases"
@@ -67,11 +72,8 @@ class CreateStorageConfiguration(ApiModel):
 
 
 class CreateKnowledgeBaseRequest(ApiModel):
-    name: str = Field(
-        description="Letters and digits, each optionally followed by a single `-` or `_`; "
-        "up to 100 letters and digits. Unique within the instance."
-    )
-    description: str | None = Field(default=None, description="Up to 200 characters.")
+    name: KnowledgeBaseName
+    description: KnowledgeBaseDescription = None
     knowledge_base_configuration: CreateKnowledgeBaseConfiguration
     storage_configuration: CreateStorageConfiguration
     default_search_type: SearchType = Field(

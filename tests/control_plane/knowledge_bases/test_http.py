@@ -136,7 +136,7 @@ def test_creates_lists_and_gets(client: TestClient, stub_embedder: StubEmbedder)
 @pytest.mark.parametrize(
     ("change", "status", "message"),
     [
-        ({"name": "bad name"}, 400, "name may contain"),
+        ({"name": "bad name"}, 400, "name: String should match pattern"),
         ({"bogus": 1}, 400, "bogus: Extra inputs are not permitted"),
         ({"storageConfiguration": {"vectorStoreId": "main"}}, 400, "tableName: Field required"),
         (

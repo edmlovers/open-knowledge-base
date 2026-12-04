@@ -227,21 +227,10 @@
       "CreateKnowledgeBaseRequest": {
         "properties": {
           "name": {
-            "type": "string",
-            "title": "Name",
-            "description": "Letters and digits, each optionally followed by a single `-` or `_`; up to 100 letters and digits. Unique within the instance."
+            "$ref": "#/components/schemas/KnowledgeBaseName"
           },
           "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "Up to 200 characters."
+            "$ref": "#/components/schemas/KnowledgeBaseDescription"
           },
           "knowledgeBaseConfiguration": {
             "$ref": "#/components/schemas/CreateKnowledgeBaseConfiguration"
@@ -467,6 +456,18 @@
         ],
         "title": "KnowledgeBaseConfiguration"
       },
+      "KnowledgeBaseDescription": {
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 200
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Up to 200 characters. A blank description is no description."
+      },
       "KnowledgeBaseList": {
         "properties": {
           "items": {
@@ -484,6 +485,11 @@
           "items"
         ],
         "title": "KnowledgeBaseList"
+      },
+      "KnowledgeBaseName": {
+        "type": "string",
+        "pattern": "^([0-9a-zA-Z][_-]?){1,100}$",
+        "description": "Letters and digits, each optionally followed by a single `-` or `_`; up to 100 letters and digits. Unique within the instance."
       },
       "KnowledgeBaseStatus": {
         "type": "string",

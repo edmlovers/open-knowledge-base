@@ -1,11 +1,11 @@
 """The rules, with every port faked: no database, no network."""
 
-import dataclasses
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from okb.config import AppConfig
 from okb.control_plane.knowledge_bases.service import CreateKnowledgeBase, KnowledgeBaseService
@@ -142,19 +142,24 @@ async def test_creates_an_active_knowledge_base_and_stores_it(
     assert await service.list() == [kb]
 
 
-@pytest.mark.parametrize("description", ["  ", None])
-async def test_drops_a_blank_description(
-    service: KnowledgeBaseService, description: str | None
-) -> None:
-    kb = await service.create(dataclasses.replace(REQUEST, description=description))
+def changed(**change: Any) -> CreateKnowledgeBase:
+    return CreateKnowledgeBase.model_validate(REQUEST.model_dump() | change)
+
+
+@pytest.mark.parametrize("change", [{"name": "bad name"}, {"description": "x" * 201}, {"bogus": 1}])
+def test_an_invalid_request_cannot_be_built(change: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        changed(**change)
+
+
+async def test_drops_a_blank_description(service: KnowledgeBaseService) -> None:
+    kb = await service.create(changed(description="  "))
     assert kb.description is None
 
 
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
-        ({"name": "bad name"}, "name"),
-        ({"description": "x" * 201}, "description"),
         ({"embedding_model_id": "nope"}, "unknown embedding model"),
         ({"vector_store_id": "nope"}, "unknown vector store"),
         (
@@ -176,18 +181,18 @@ async def test_rejects_bad_requests_before_storing_anything(
     expected: str,
 ) -> None:
     with pytest.raises(InvalidInputError, match=expected):
-        await service.create(dataclasses.replace(REQUEST, **change))
+        await service.create(changed(**change))
     assert repository.items == []
 
 
 async def test_hybrid_is_accepted_where_supported(service: KnowledgeBaseService) -> None:
-    kb = await service.create(dataclasses.replace(REQUEST, default_search_type=SearchType.HYBRID))
+    kb = await service.create(changed(default_search_type=SearchType.HYBRID))
     assert kb.default_search_type is SearchType.HYBRID
 
 
 async def test_rejects_a_model_the_server_cannot_call(service: KnowledgeBaseService) -> None:
     with pytest.raises(UnsupportedError):
-        await service.create(dataclasses.replace(REQUEST, embedding_model_id="uncallable"))
+        await service.create(changed(embedding_model_id="uncallable"))
 
 
 async def test_a_missing_knowledge_base_is_not_found(service: KnowledgeBaseService) -> None:

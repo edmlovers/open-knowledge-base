@@ -71,9 +71,6 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
             for store in vector_stores.values():
                 await store.open()
                 stack.push_async_callback(store.close)
-            for embedder in embedders.values():
-                if isinstance(embedder, providers.OpenAiCompatibleEmbedder):
-                    stack.push_async_callback(embedder.aclose)
             yield
 
     app = FastAPI(
