@@ -135,6 +135,8 @@ kind = "pgvector"
 url_env = "VECTOR_DATABASE_URL"
 ```
 
+`dimensions` is the length of the vectors the model returns; okb checks it when a knowledge base is created. Models that can shorten their vectors (OpenAI `text-embedding-3`, Gemini, Cohere v4, Voyage, Jina, Qwen3) return a smaller size when the entry sets `request_dimensions = true`. Models that need an instruction before queries or documents (nomic, e5, Qwen3) take `query_prefix` and `document_prefix`.
+
 See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
 
 ### Vector tables

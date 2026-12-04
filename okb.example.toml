@@ -40,6 +40,16 @@ model = "text-embedding-3-small"
 dimensions = 1536
 display_name = "OpenAI text-embedding-3-small"
 
+# Models that can shorten their vectors (OpenAI text-embedding-3, Gemini,
+# Cohere v4, Voyage, Jina, Qwen3) return `dimensions` when asked to:
+#
+# [[embedding_models]]
+# id = "openai-small-512"
+# provider = "openai"
+# model = "text-embedding-3-small"
+# dimensions = 512
+# request_dimensions = true
+
 [[embedding_models]]
 id = "local-nomic"
 provider = "ollama"

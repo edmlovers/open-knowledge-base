@@ -94,6 +94,16 @@ async def test_query_prefix_and_no_key(provider: Provider, monkeypatch: pytest.M
     assert {r["authorization"] for r in provider.requests} == {"Bearer no-api-key"}
 
 
+async def test_asks_for_dimensions_only_when_configured(provider: Provider) -> None:
+    # Any model name, not only OpenAI's `text-embedding-3`: LiteLLM refuses
+    # the parameter for others unless told to let it through.
+    await embedder(provider, model="openai/Qwen/Qwen3-Embedding-0.6B", dimensions=256).embed(
+        InputType.QUERY, ["x"]
+    )
+    await embedder(provider).embed(InputType.QUERY, ["x"])
+    assert [r.get("dimensions") for r in provider.requests] == [256, None]
+
+
 async def test_a_missing_key_fails_at_call_time(provider: Provider) -> None:
     e = embedder(provider, api_key=MissingApiKey("OPENAI_API_KEY"))
     with pytest.raises(ConfigError, match="OPENAI_API_KEY is not set"):
@@ -174,6 +184,30 @@ async def test_connection_failures_are_retryable() -> None:
         await e.embed(InputType.DOCUMENT, ["x"])
     assert caught.value.retryable
     assert "Connection error" in caught.value.message
+
+
+async def test_asks_for_dimensions_when_the_entry_says_so(provider: Provider) -> None:
+    config = AppConfig.from_dict(
+        {
+            "version": 1,
+            "app_db": {"url_env": "APP_DATABASE_URL"},
+            "providers": {"local": {"kind": "openai_compatible", "base_url": provider.url}},
+            "embedding_models": [
+                {
+                    "id": "short",
+                    "provider": "local",
+                    "model": "m",
+                    "dimensions": 256,
+                    "request_dimensions": True,
+                },
+                {"id": "native", "provider": "local", "model": "m", "dimensions": 768},
+            ],
+        }
+    )
+    models = embedding_models(config, {})
+    await models["short"].embed(InputType.QUERY, ["x"])
+    await models["native"].embed(InputType.QUERY, ["x"])
+    assert [r.get("dimensions") for r in provider.requests] == [256, None]
 
 
 def test_builds_one_embedder_per_callable_model(example_toml: str) -> None:

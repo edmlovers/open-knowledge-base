@@ -36,6 +36,7 @@ def embedding_models(config: AppConfig, env: Mapping[str, str]) -> dict[str, Emb
                         model=f"openai/{entry.model}",
                         api_base=base_url,
                         api_key=_api_key(key_env, env),
+                        dimensions=entry.dimensions if entry.request_dimensions else None,
                         query_prefix=entry.query_prefix,
                         document_prefix=entry.document_prefix,
                     )

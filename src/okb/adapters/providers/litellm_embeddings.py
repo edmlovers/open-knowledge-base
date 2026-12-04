@@ -70,6 +70,8 @@ class LiteLlmOptions:
     api_base: str | None = None
     api_key: str | MissingApiKey | None = field(default=None, repr=False)
     """`None` when the provider needs no key."""
+    dimensions: int | None = None
+    """Vector length to ask for; `None` keeps the model's own."""
     query_prefix: str | None = None
     document_prefix: str | None = None
     batch_size: int = DEFAULT_BATCH_SIZE
@@ -132,6 +134,14 @@ class LiteLlmEmbedder:
             case key:
                 return key
 
+    def _dimensions(self) -> dict[str, Any]:
+        if self._options.dimensions is None:
+            return {}
+        # LiteLLM's OpenAI route refuses `dimensions` unless the model name
+        # contains `text-embedding-3`; the admin asked for it, so let it through
+        # to servers hosting other models (vLLM with Qwen3, ...).
+        return {"dimensions": self._options.dimensions, "allowed_openai_params": ["dimensions"]}
+
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         api_key = self._api_key()
         litellm = _load_litellm()
@@ -144,6 +154,7 @@ class LiteLlmEmbedder:
                 encoding_format="float",
                 timeout=REQUEST_TIMEOUT_SECONDS,
                 max_retries=0,
+                **self._dimensions(),
             )
         except Exception as e:
             raise _provider_error(e, litellm) from e
