@@ -8,7 +8,7 @@ from fastapi import Depends, Path
 from pydantic import Field
 
 from okb.core.errors import NotFoundError
-from okb.core.ids import DataSourceId, KnowledgeBaseId
+from okb.core.ids import DataSourceId, IngestionJobId, KnowledgeBaseId
 from okb.core.schema import ApiOutput
 
 
@@ -45,8 +45,19 @@ def _data_source_id(
     return DataSourceId(_parse_id(data_source_id, "data source"))
 
 
+def _ingestion_job_id(
+    ingestion_job_id: Annotated[
+        str, Path(alias="ingestionJobId", description="The ingestion job id")
+    ],
+) -> IngestionJobId:
+    return IngestionJobId(_parse_id(ingestion_job_id, "ingestion job"))
+
+
 KnowledgeBaseIdParam = Annotated[KnowledgeBaseId, Depends(_knowledge_base_id)]
 """The `{knowledgeBaseId}` path parameter; a malformed one is a 404."""
 
 DataSourceIdParam = Annotated[DataSourceId, Depends(_data_source_id)]
 """The `{dataSourceId}` path parameter; a malformed one is a 404."""
+
+IngestionJobIdParam = Annotated[IngestionJobId, Depends(_ingestion_job_id)]
+"""The `{ingestionJobId}` path parameter; a malformed one is a 404."""

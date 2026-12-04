@@ -1,0 +1,306 @@
+"""A sync end to end: files in an S3 server (AWS Emulator), a stub embedding
+server, DBOS on the app database, and chunks landing in pgvector."""
+
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import psycopg
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from okb.config import AppConfig
+from okb.server import create_app, migrate
+from tests.conftest import S3Server, StubEmbedder
+from tests.control_plane.knowledge_bases.test_http import TOML, create_table
+
+GUIDE = """# Guide
+
+Read this first.
+
+## Install
+
+""" + " ".join(f"word{i}" for i in range(60))
+
+
+@pytest.fixture
+def env(app_db_url: str, vector_db_url: str, s3_server: S3Server) -> dict[str, str]:
+    return {
+        "APP_DATABASE_URL": app_db_url,
+        "VECTOR_DATABASE_URL": vector_db_url,
+        "STUB_API_KEY": "sk-test",
+    } | s3_server.env
+
+
+@pytest.fixture
+def config(stub_embedder: StubEmbedder, s3_server: S3Server) -> AppConfig:
+    return AppConfig.from_toml_str(TOML.format(url=stub_embedder.url) + s3_server.connection_toml())
+
+
+@pytest.fixture
+def new_app(config: AppConfig, env: dict[str, str]) -> Callable[[], FastAPI]:
+    """Builds the server, on databases ready for it."""
+    migrate(config, env)
+    with psycopg.connect(env["VECTOR_DATABASE_URL"], autocommit=True) as conn:
+        conn.execute("CREATE EXTENSION vector")
+    create_table(env, "docs")
+    return lambda: create_app(config, env)
+
+
+@pytest.fixture
+def client(new_app: Callable[[], FastAPI]) -> Iterator[TestClient]:
+    with TestClient(new_app()) as client:
+        yield client
+
+
+@pytest.fixture
+def put(s3_server: S3Server, bucket: str) -> Callable[[dict[str, str | bytes]], None]:
+    """Writes objects to the data source's bucket."""
+    return lambda objects: s3_server.put(bucket, objects)
+
+
+@pytest.fixture
+def data_source(client: TestClient, bucket: str) -> str:
+    """A knowledge base with one data source, under `docs/`, in 20-token chunks.
+    Returns the data source's path."""
+    res = client.post(
+        "/v1/knowledge-bases",
+        json={
+            "name": "kb",
+            "knowledgeBaseConfiguration": {
+                "vectorKnowledgeBaseConfiguration": {"embeddingModelId": "stub-8"}
+            },
+            "storageConfiguration": {"vectorStoreId": "main", "tableName": "docs"},
+        },
+    )
+    assert res.status_code == 201, res.text
+    sources = f"/v1/knowledge-bases/{res.json()['knowledgeBaseId']}/data-sources"
+    res = client.post(sources, json=data_source_body(bucket))
+    assert res.status_code == 201, res.text
+    return f"{sources}/{res.json()['dataSourceId']}"
+
+
+def data_source_body(bucket: str, chunking: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "name": "docs",
+        "dataSourceConfiguration": {
+            "type": "S3",
+            "s3Configuration": {
+                "connectionId": "test",
+                "bucketName": bucket,
+                "inclusionPrefixes": ["docs/"],
+            },
+        },
+        "vectorIngestionConfiguration": {
+            "chunkingConfiguration": chunking
+            or {
+                "chunkingStrategy": "FIXED_SIZE",
+                "fixedSizeChunkingConfiguration": {"maxTokens": 20, "overlapPercentage": 10},
+            }
+        },
+    }
+
+
+def sync(client: TestClient, data_source: str) -> dict[str, Any]:
+    """Starts a sync and waits for it to end."""
+    res = client.post(f"{data_source}/ingestion-jobs")
+    assert res.status_code == 202, res.text
+    job: dict[str, Any] = res.json()
+    assert job["status"] == "STARTING"
+    deadline = time.monotonic() + 60
+    while job["status"] in {"STARTING", "IN_PROGRESS"}:
+        assert time.monotonic() < deadline, f"the job is still {job['status']}"
+        time.sleep(0.2)
+        res = client.get(f"{data_source}/ingestion-jobs/{job['ingestionJobId']}")
+        assert res.status_code == 200, res.text
+        job = res.json()
+    return job
+
+
+def documents(client: TestClient, data_source: str) -> dict[str, tuple[str, str | None]]:
+    res = client.get(f"{data_source}/documents")
+    assert res.status_code == 200, res.text
+    return {
+        d["uri"].rsplit("/", 1)[1]: (d["status"], d["statusReason"]) for d in res.json()["items"]
+    }
+
+
+def chunks(env: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
+    """Text and stored version of the chunks in the store, by key."""
+    with psycopg.connect(env["VECTOR_DATABASE_URL"]) as conn:
+        rows = conn.execute(
+            "SELECT source_uri, text, document_version, embedding::text FROM docs ORDER BY text"
+        ).fetchall()
+    found: dict[str, list[tuple[str, str]]] = {}
+    for uri, text, version, embedding in rows:
+        assert embedding == "[" + ",".join(["0.5"] * 8) + "]"
+        found.setdefault(uri.rsplit("/", 1)[1], []).append((text, version))
+    return found
+
+
+def test_syncs_documents_into_the_vector_store(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    bucket: str,
+    env: dict[str, str],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put(
+        {
+            "docs/note.txt": "A short note.",
+            "docs/guide.md": GUIDE,
+            "docs/latin1.txt": b"caf\xe9",
+            "docs/photo.png": b"\x89PNG",
+            "docs/empty.md": "   \n",
+            "elsewhere/skipped.txt": "not under the prefix",
+        },
+    )
+    job = sync(client, data_source)
+    assert job["status"] == "COMPLETE", job
+    assert job["failureReasons"] == []
+    assert job["statistics"] == {
+        "numberOfDocumentsScanned": 5,
+        "numberOfMetadataDocumentsScanned": 0,
+        "numberOfNewDocumentsIndexed": 2,
+        "numberOfModifiedDocumentsIndexed": 0,
+        "numberOfMetadataDocumentsModified": 0,
+        "numberOfDocumentsDeleted": 0,
+        "numberOfDocumentsFailed": 3,
+    }
+    assert documents(client, data_source) == {
+        "empty.md": ("FAILED", "the document has no text"),
+        "guide.md": ("INDEXED", None),
+        "latin1.txt": ("FAILED", "not UTF-8 text (byte 3)"),
+        "note.txt": ("INDEXED", None),
+        "photo.png": ("FAILED", "unsupported format: .png files cannot be parsed yet"),
+    }
+    stored = chunks(env)
+    assert sorted(stored) == ["guide.md", "note.txt"]
+    assert [text for text, _ in stored["note.txt"]] == ["A short note."]
+    guide = [text for text, _ in stored["guide.md"]]
+    assert len(guide) > 1
+    assert any(text.startswith("Guide\n\nRead this first.\n\nInstall") for text in guide)
+    # Documents are embedded with the model's document prefix.
+    assert "doc: A short note." in [t for r in stub_embedder.requests for t in r["input"]]
+
+    # Again, unchanged: every document is processed again, and replaces itself.
+    job = sync(client, data_source)
+    assert job["statistics"]["numberOfNewDocumentsIndexed"] == 0
+    assert job["statistics"]["numberOfModifiedDocumentsIndexed"] == 2
+    assert chunks(env) == stored
+
+    # A new chunking configuration replaces the old chunks.
+    res = client.put(data_source, json=data_source_body(bucket, {"chunkingStrategy": "NONE"}))
+    assert res.status_code == 200, res.text
+    put({"docs/note.txt": "A longer note."})
+    job = sync(client, data_source)
+    assert job["status"] == "COMPLETE"
+    after = chunks(env)
+    assert [text for text, _ in after["note.txt"]] == ["A longer note."]
+    assert len(after["guide.md"]) == 1
+    assert after["guide.md"][0][1] != stored["guide.md"][0][1]
+
+
+def test_a_job_fails_when_the_bucket_cannot_be_listed(
+    client: TestClient, data_source: str, s3_server: S3Server, bucket: str
+) -> None:
+    s3_server.client().delete_bucket(Bucket=bucket)
+    job = sync(client, data_source)
+    assert job["status"] == "FAILED"
+    assert job["failureReasons"] == [f"bucket {bucket!r} on S3 connection 'test' does not exist"]
+
+
+def test_jobs_are_listed_newest_first(client: TestClient, data_source: str) -> None:
+    first, second = sync(client, data_source), sync(client, data_source)
+    res = client.get(f"{data_source}/ingestion-jobs")
+    assert res.status_code == 200, res.text
+    assert [j["ingestionJobId"] for j in res.json()["items"]] == [
+        second["ingestionJobId"],
+        first["ingestionJobId"],
+    ]
+    assert first["statistics"]["numberOfDocumentsScanned"] == 0
+
+
+def test_documents_are_paged(
+    client: TestClient, data_source: str, put: Callable[[dict[str, str | bytes]], None]
+) -> None:
+    put({f"docs/{i}.txt": f"note {i}" for i in range(5)})
+    sync(client, data_source)
+    seen: list[str] = []
+    token = None
+    while True:
+        params: dict[str, Any] = {"maxResults": 2} | ({"nextToken": token} if token else {})
+        page = client.get(f"{data_source}/documents", params=params).json()
+        seen += [d["uri"].rsplit("/", 1)[1] for d in page["items"]]
+        token = page["nextToken"]
+        if token is None:
+            break
+    assert seen == [f"{i}.txt" for i in range(5)]
+    res = client.get(f"{data_source}/documents", params={"nextToken": "%%%"})
+    assert res.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/ingestion-jobs",
+        f"/ingestion-jobs/{uuid.uuid4()}",
+        "/ingestion-jobs/not-a-uuid",
+        "/documents",
+    ],
+)
+def test_unknown_ids_are_not_found(client: TestClient, data_source: str, path: str) -> None:
+    kb = data_source.split("/data-sources/", maxsplit=1)[0]
+    if path.startswith("/ingestion-jobs/"):
+        assert client.get(data_source + path).status_code == 404
+    assert client.get(f"{kb}/data-sources/{uuid.uuid4()}{path}").status_code == 404
+    assert client.post(f"{kb}/data-sources/{uuid.uuid4()}/ingestion-jobs").status_code == 404
+
+
+def test_a_job_interrupted_by_a_stop_resumes_at_the_next_start(
+    new_app: Callable[[], FastAPI],
+    env: dict[str, str],
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put({f"docs/{i}.txt": f"note {i}" for i in range(4)})
+    stub_embedder.delay = 0.5
+    job = client.post(f"{data_source}/ingestion-jobs").json()
+    one = f"{data_source}/ingestion-jobs/{job['ingestionJobId']}"
+    deadline = time.monotonic() + 30
+    while client.get(one).json()["statistics"]["numberOfDocumentsScanned"] < 1:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    client.__exit__(None, None, None)  # the server stops mid-job
+    embedded_before = len(stub_embedder.requests)
+
+    stub_embedder.delay = 0
+    with TestClient(new_app()) as restarted:
+        deadline = time.monotonic() + 60
+        while (job := restarted.get(one).json())["status"] != "COMPLETE":
+            assert time.monotonic() < deadline, job
+            time.sleep(0.2)
+    assert job["statistics"]["numberOfDocumentsScanned"] == 4
+    assert job["statistics"]["numberOfNewDocumentsIndexed"] == 4
+    # Documents finished before the stop were not embedded again.
+    assert len(stub_embedder.requests) - embedded_before < 4
+    assert sorted(chunks(env)) == [f"{i}.txt" for i in range(4)]
+
+
+def test_one_job_at_a_time(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put({"docs/a.txt": "a"})
+    stub_embedder.delay = 1
+    assert client.post(f"{data_source}/ingestion-jobs").status_code == 202
+    res = client.post(f"{data_source}/ingestion-jobs")
+    assert res.status_code == 409
+    assert "already being synced" in res.json()["message"]

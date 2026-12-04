@@ -35,7 +35,7 @@ def execute(url: str, statement: str) -> None:
     [
         (
             f"DELETE FROM {MIGRATIONS_TABLE}",
-            r"2 pending migration\(s\) \(0001_knowledge_bases, 0002_data_sources\)",
+            r"3 pending migration\(s\) \(0001_knowledge_bases, 0002_data_sources, 0003_ingestion\)",
         ),
         (
             f"INSERT INTO {MIGRATIONS_TABLE} (version, name, checksum) VALUES (9999, 'x', 'y')",

@@ -1,0 +1,142 @@
+"""The ingestion steps, one function each.
+
+Each is idempotent: chunk ids are derived from the document's version and the
+configuration (ADR 0003), so redoing a step after a crash rewrites the same
+rows. The workflow (`okb.ingest.workflow`) decides which run as durable steps.
+"""
+
+import asyncio
+import hashlib
+import json
+from dataclasses import dataclass
+
+from okb.core.chunk import Chunker, TextChunk
+from okb.core.embedding import EmbeddingProvider, InputType
+from okb.core.errors import ParseError, ProviderError
+from okb.core.ids import DataSourceId, DocumentId, KnowledgeBaseId, derive_chunk_id
+from okb.core.model import VectorIngestionConfiguration
+from okb.core.parse import ParsedDocument, ParseInput, Parser
+from okb.core.source import DocumentSource, FetchedObject, SourceObject
+from okb.core.vector import ChunkRecord, DeleteDocument, IndexRef, VectorStore
+
+MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
+"""Larger documents fail without being fetched, as in Bedrock."""
+
+PAGE_NUMBER_KEY = "x-amz-bedrock-kb-document-page-number"
+"""Chunk metadata key for the page a chunk starts on, as Bedrock names it."""
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentVersion:
+    """What a document's chunks were made from."""
+
+    source_version: str
+    """The source's version of the content (S3 ETag)."""
+    config_hash: str
+    """See `config_hash`."""
+
+    @property
+    def stored(self) -> str:
+        """The version written with each chunk, which old chunks are deleted by."""
+        return f"{self.source_version}:{self.config_hash}"
+
+
+def config_hash(
+    configuration: VectorIngestionConfiguration, parser: Parser, chunker: Chunker
+) -> str:
+    """Changes whenever the same bytes would give other chunks: a different
+    parsing or chunking configuration, or a new parser or chunker version."""
+    payload = json.dumps(
+        {
+            "configuration": configuration.model_dump(mode="json", by_alias=True),
+            "parser": [parser.name, parser.version],
+            "chunker": [chunker.name, chunker.version],
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+async def fetch(source: DocumentSource, obj: SourceObject) -> FetchedObject:
+    if obj.size > MAX_DOCUMENT_BYTES:
+        raise ParseError(
+            f"the document is {obj.size / 2**20:.1f} MiB; "
+            f"the limit is {MAX_DOCUMENT_BYTES // 2**20} MiB"
+        )
+    return await source.fetch(obj.uri)
+
+
+async def parse(parser: Parser, fetched: FetchedObject) -> ParsedDocument:
+    """Off the event loop: parsing is CPU work on untrusted input."""
+    document = ParseInput(uri=fetched.uri, content_type=fetched.content_type, data=fetched.data)
+    return await asyncio.to_thread(parser.parse, document)
+
+
+async def chunk(chunker: Chunker, document: ParsedDocument) -> list[TextChunk]:
+    chunks = await asyncio.to_thread(chunker.chunk, document)
+    if not chunks:
+        raise ParseError("the document has no text")
+    return chunks
+
+
+async def embed(
+    embedder: EmbeddingProvider, chunks: list[TextChunk], dimensions: int
+) -> list[list[float]]:
+    vectors = await embedder.embed(InputType.DOCUMENT, [c.text for c in chunks])
+    wrong = next((v for v in vectors if len(v) != dimensions), None)
+    if wrong is not None:
+        raise ProviderError(
+            f"the embedding model returned {len(wrong)} dimensions; the knowledge base "
+            f"stores {dimensions}",
+            retryable=False,
+        )
+    return vectors
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentRef:
+    knowledge_base_id: KnowledgeBaseId
+    data_source_id: DataSourceId
+    document_id: DocumentId
+    uri: str
+
+
+def records(
+    doc: DocumentRef,
+    version: DocumentVersion,
+    chunks: list[TextChunk],
+    vectors: list[list[float]],
+) -> list[ChunkRecord]:
+    return [
+        ChunkRecord(
+            id=derive_chunk_id(
+                doc.knowledge_base_id,
+                doc.document_id,
+                version.source_version,
+                version.config_hash,
+                c.index,
+            ),
+            document_id=doc.document_id,
+            data_source_id=doc.data_source_id,
+            document_version=version.stored,
+            source_uri=doc.uri,
+            text=c.text,
+            embedding=vector,
+            metadata={} if c.page_start is None else {PAGE_NUMBER_KEY: c.page_start},
+        )
+        for c, vector in zip(chunks, vectors, strict=True)
+    ]
+
+
+async def upsert(store: VectorStore, index: IndexRef, chunks: list[ChunkRecord]) -> None:
+    await store.upsert(index, chunks)
+
+
+async def delete_old_versions(
+    store: VectorStore, index: IndexRef, doc_id: DocumentId, version: DocumentVersion
+) -> int:
+    """After the new version is committed: never before, or the document
+    could be left with no chunks."""
+    return await store.delete(
+        index, DeleteDocument(document_id=doc_id, keep_version=version.stored)
+    )

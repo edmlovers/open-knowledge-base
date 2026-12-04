@@ -5,9 +5,23 @@ import pytest
 
 from okb.adapters.vector_stores.pgvector import PgVectorStore, create_table_sql
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
-from okb.core.ids import DataSourceId, new_knowledge_base_id
+from okb.core.ids import (
+    ChunkId,
+    DataSourceId,
+    DocumentId,
+    new_data_source_id,
+    new_document_id,
+    new_knowledge_base_id,
+)
 from okb.core.model import FieldMapping
-from okb.core.vector import IndexRef, IndexSpec
+from okb.core.vector import (
+    ChunkRecord,
+    DeleteDataSource,
+    DeleteDocument,
+    IndexRef,
+    IndexSpec,
+    StoredDocumentVersion,
+)
 
 CUSTOM = FieldMapping(
     primary_key_field="chunk_id", vector_field="vec", text_field="body", metadata_field="meta"
@@ -199,14 +213,74 @@ async def test_reports_an_unreachable_store() -> None:
         await s.close()
 
 
-async def test_chunk_operations_are_not_there_yet(store: PgVectorStore) -> None:
-    ref = spec().index
+def chunk(
+    chunk_id: str, doc: DocumentId, ds: DataSourceId, version: str, text: str = "hello"
+) -> ChunkRecord:
+    return ChunkRecord(
+        id=ChunkId(chunk_id),
+        document_id=doc,
+        data_source_id=ds,
+        document_version=version,
+        source_uri="s3://b/doc.txt",
+        text=text,
+        embedding=[0.25] * 8,
+        metadata={"x-amz-bedrock-kb-document-page-number": 2},
+    )
+
+
+@pytest.mark.parametrize("primary_key", ["text", "uuid"])
+async def test_writes_and_deletes_chunks(
+    store: PgVectorStore, vector_db_url: str, primary_key: str
+) -> None:
+    statements = create_table_sql("kb_chunks", CUSTOM, 8)
+    statements[1] = statements[1].replace('"chunk_id" text', f'"chunk_id" {primary_key}')
+    run(vector_db_url, *statements)
+    ref = spec("kb_chunks", CUSTOM).index
+    ds, other_ds = new_data_source_id(), new_data_source_id()
+    doc, other_doc = new_document_id(), new_document_id()
+    old = [chunk(f"{i:032x}", doc, ds, "v1") for i in range(2)]
+    new = [chunk(f"{i:032x}", doc, ds, "v2", "bye") for i in range(10, 13)]
+    elsewhere = [chunk(f"{99:032x}", other_doc, other_ds, "v1")]
+
+    await store.upsert(ref, [])
+    await store.upsert(ref, old + elsewhere)
+    await store.upsert(ref, new)
+    await store.upsert(ref, new)  # again: replaced, not duplicated
+    assert await store.document_versions(ref, ds) == [
+        StoredDocumentVersion(doc, "v1"),
+        StoredDocumentVersion(doc, "v2"),
+    ]
+    with psycopg.connect(vector_db_url) as conn:
+        row = conn.execute(
+            "SELECT body, vec::text, meta, source_uri FROM kb_chunks WHERE document_version = 'v2'"
+            " LIMIT 1"
+        ).fetchone()
+    assert row == (
+        "bye",
+        "[" + ",".join(["0.25"] * 8) + "]",
+        {"x-amz-bedrock-kb-document-page-number": 2},
+        "s3://b/doc.txt",
+    )
+
+    assert await store.delete(ref, DeleteDocument(doc, keep_version="v2")) == 2
+    assert await store.document_versions(ref, ds) == [StoredDocumentVersion(doc, "v2")]
+    assert await store.delete(ref, DeleteDocument(doc)) == 3
+    assert await store.delete(ref, DeleteDataSource(other_ds)) == 1
+    assert await store.document_versions(ref, other_ds) == []
+
+
+async def test_write_failures_are_storage_errors(store: PgVectorStore) -> None:
+    ref = spec("missing").index
+    ds = new_data_source_id()
+    with pytest.raises(StorageError):
+        await store.upsert(ref, [chunk(f"{1:032x}", new_document_id(), ds, "v1")])
+    with pytest.raises(StorageError):
+        await store.delete(ref, DeleteDataSource(ds))
+    with pytest.raises(StorageError):
+        await store.document_versions(ref, ds)
+
+
+async def test_queries_are_not_there_yet(store: PgVectorStore) -> None:
     with pytest.raises(UnsupportedError):
-        await store.upsert(ref, [])
-    with pytest.raises(UnsupportedError):
-        await store.delete(ref, None)  # type: ignore[arg-type]
-    with pytest.raises(UnsupportedError):
-        await store.query(ref, None)  # type: ignore[arg-type]
-    with pytest.raises(UnsupportedError):
-        await store.document_versions(ref, DataSourceId(ref.knowledge_base_id))
+        await store.query(spec().index, None)  # type: ignore[arg-type]
     assert store.capabilities.hybrid_search

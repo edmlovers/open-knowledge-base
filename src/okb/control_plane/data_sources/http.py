@@ -192,8 +192,8 @@ async def update_data_source(
     _ONE,
     operation_id="deleteDataSource",
     summary="Deletes a data source.",
-    description="Removes the data source only: its chunks stay in the vector store for now, "
-    "whatever its `dataDeletionPolicy`.",
+    description="Removes the data source with its sync jobs and document list. Its chunks "
+    "stay in the vector store for now, whatever its `dataDeletionPolicy`.",
     status_code=HTTPStatus.NO_CONTENT,
     response_class=Response,
     response_description="The data source is gone",

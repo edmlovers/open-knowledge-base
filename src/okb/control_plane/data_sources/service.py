@@ -104,8 +104,9 @@ class DataSourceService:
         return updated
 
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
-        """Removes the record only. The data source's chunks stay in the vector
-        store whatever its `dataDeletionPolicy`, until deletion honours it."""
+        """Removes the record, with its jobs and documents. The data source's
+        chunks stay in the vector store whatever its `dataDeletionPolicy`, until
+        deletion honours it."""
         await self._knowledge_base(kb_id)
         if not await self._repository.delete(kb_id, ds_id):
             raise NotFoundError(f"data source {ds_id}")

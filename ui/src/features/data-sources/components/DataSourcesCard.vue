@@ -60,7 +60,16 @@ function confirmDelete(ds: DataSource) {
 }
 
 const columns = computed<DataTableColumns<DataSource>>(() => [
-  { title: 'Name', key: 'name' },
+  {
+    title: 'Name',
+    key: 'name',
+    render: (ds) =>
+      h(
+        RouterLink,
+        { to: { name: 'data-source', params: { id: props.knowledgeBaseId, dataSourceId: ds.dataSourceId } } },
+        () => ds.name,
+      ),
+  },
   {
     title: 'Status',
     key: 'status',
@@ -106,7 +115,7 @@ const columns = computed<DataTableColumns<DataSource>>(() => [
                 () => 'Delete',
               ),
             default: () =>
-              `Delete ${ds.name}? Its chunks stay in the vector store for now; it only stops being synced.`,
+              `Delete ${ds.name}? Its sync jobs and document list go too; its chunks stay in the vector store for now.`,
           },
         ),
       ]),

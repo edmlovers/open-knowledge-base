@@ -15,14 +15,16 @@ from collections.abc import Iterable
 
 import psycopg
 from psycopg import sql
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
 from okb.core.filter import FilterOp
-from okb.core.ids import DataSourceId
+from okb.core.ids import DataSourceId, DocumentId
 from okb.core.model import FieldMapping
 from okb.core.vector import (
     ChunkRecord,
+    DeleteDataSource,
     DeleteSelector,
     IndexRef,
     IndexSpec,
@@ -253,23 +255,96 @@ class PgVectorStore:
                 parts.append(f"--{name.replace('_', '-')} {value}")
         return " ".join(parts)
 
-    # Writing and reading chunks arrive with ingestion and Retrieve.
+    async def upsert(self, index: IndexRef, chunks: list[ChunkRecord]) -> None:
+        if not chunks:
+            return
+        f = index.field_mapping
+        check_names(index.index_name, f)
+        columns = [
+            _quote(f.primary_key_field),
+            "document_id",
+            "data_source_id",
+            "document_version",
+            "source_uri",
+            _quote(f.text_field),
+            _quote(f.vector_field),
+            _quote(f.metadata_field),
+        ]
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns[1:])
+        query = (
+            f"INSERT INTO {_quote_table(index.index_name)} ({', '.join(columns)})"  # noqa: S608 (checked names)
+            " VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s)"
+            f" ON CONFLICT ({columns[0]}) DO UPDATE SET {updates}"
+        )
+        rows = [
+            (
+                c.id,
+                c.document_id,
+                c.data_source_id,
+                c.document_version,
+                c.source_uri,
+                c.text,
+                _vector(c.embedding),
+                Jsonb(c.metadata),
+            )
+            for c in chunks
+        ]
+        try:
+            async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                await cur.executemany(sql.SQL(query), rows)
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
 
-    async def upsert(self, index: IndexRef, chunks: list[ChunkRecord]) -> None:  # noqa: ARG002 (not yet)
-        raise _not_yet("writing chunks")
-
-    async def delete(self, index: IndexRef, selector: DeleteSelector) -> int:  # noqa: ARG002 (not yet)
-        raise _not_yet("deleting chunks")
+    async def delete(self, index: IndexRef, selector: DeleteSelector) -> int:
+        check_names(index.index_name, index.field_mapping)
+        table = _quote_table(index.index_name)
+        params: tuple[object, ...]
+        if isinstance(selector, DeleteDataSource):
+            where, params = "data_source_id = %s", (selector.data_source_id,)
+        elif selector.keep_version is None:
+            where, params = "document_id = %s", (selector.document_id,)
+        else:
+            where = "document_id = %s AND document_version <> %s"
+            params = (selector.document_id, selector.keep_version)
+        try:
+            async with self._pool.connection() as conn:
+                cursor = await conn.execute(
+                    sql.SQL(f"DELETE FROM {table} WHERE {where}"),  # noqa: S608 (checked names)
+                    params,
+                )
+                return cursor.rowcount
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
 
     async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:  # noqa: ARG002 (not yet)
         raise _not_yet("querying chunks")
 
     async def document_versions(
-        self,
-        index: IndexRef,  # noqa: ARG002 (not yet)
-        data_source_id: DataSourceId,  # noqa: ARG002 (not yet)
+        self, index: IndexRef, data_source_id: DataSourceId
     ) -> list[StoredDocumentVersion]:
-        raise _not_yet("listing document versions")
+        check_names(index.index_name, index.field_mapping)
+        try:
+            async with self._pool.connection() as conn:
+                cursor = await conn.execute(
+                    sql.SQL(
+                        "SELECT DISTINCT document_id, document_version"  # noqa: S608 (checked names)
+                        f" FROM {_quote_table(index.index_name)} WHERE data_source_id = %s"
+                        " ORDER BY document_id, document_version"
+                    ),
+                    (data_source_id,),
+                )
+                rows = await cursor.fetchall()
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
+        return [
+            StoredDocumentVersion(document_id=DocumentId(doc_id), document_version=version)
+            for doc_id, version in rows
+        ]
+
+
+def _vector(values: list[float]) -> str:
+    """pgvector's text form, `[1.0,2.0]`; `repr` keeps every digit of a float."""
+    return "[" + ",".join(repr(float(v)) for v in values) + "]"
 
 
 async def _exists(conn: psycopg.AsyncConnection, query: str, params: tuple[object, ...]) -> bool:

@@ -80,7 +80,7 @@ class LiteLlmOptions:
 _litellm: ModuleType | None = None
 
 
-def _load_litellm() -> ModuleType:
+def load_litellm() -> ModuleType:
     """Imports LiteLLM on first use: it takes seconds, which every `okb` command
     would otherwise pay."""
     global _litellm  # noqa: PLW0603 (a lazily imported module)
@@ -144,7 +144,7 @@ class LiteLlmEmbedder:
 
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         api_key = self._api_key()
-        litellm = _load_litellm()
+        litellm = load_litellm()
         try:
             response = await litellm.aembedding(
                 model=self._options.model,

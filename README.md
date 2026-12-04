@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Open Knowledge Base is in early development.** The architecture and extension points are in place, but ingestion and retrieval are not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
+> **Open Knowledge Base is in early development.** Syncing text and Markdown documents from S3 into pgvector works; retrieval is not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
 
 ---
 
@@ -71,6 +71,7 @@ The checklist tracks what the first release will contain.
 - A **data source** belongs to a knowledge base and says where documents come from and how to parse and chunk them.
 - **Chunks live only in the vector database.** The app database holds configuration and state, never document content.
 - Chunk ids are derived deterministically from the document, its version and the processing config, so retrying ingestion never duplicates data.
+- A sync runs in the background as a durable [DBOS](https://github.com/dbos-inc/dbos-transact-py) workflow, which keeps its state in the app database (in a `dbos` schema it creates at startup). If the server stops mid-sync, the job resumes where it left off at the next start.
 
 ## Getting started
 
@@ -173,7 +174,7 @@ After the first release, in rough order of priority:
 
 - Authentication (API keys, SigV4 for AWS SDK clients) and multi-tenancy
 - `RetrieveAndGenerate` with citations and streaming
-- Durable, resumable ingestion that scales across replicas
+- Ingestion that scales across replicas
 - Hierarchical and semantic chunking
 - External and LLM-based parsers, OCR
 - More vector stores (Qdrant, OpenSearch) and data sources (local files, web crawler, Confluence, SharePoint)
@@ -189,9 +190,11 @@ src/okb/
     catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
     knowledge_bases/      service.py  http.py  postgres.py (app database repository)
     data_sources/         service.py  http.py  postgres.py
+    ingestion_jobs/       service.py  http.py  postgres.py
+    documents/            service.py  http.py  postgres.py
     app_db.py             app database connection and migrations (migrations/*.sql)
   query/                retrieval: hybrid search, reranking, filters
-  ingest/               ingestion pipeline
+  ingest/               ingestion: chunkers, pipeline steps, the DBOS sync workflow
   adapters/             implementations of the ports
     providers/            embedding and rerank providers
     vector_stores/        pgvector

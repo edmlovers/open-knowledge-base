@@ -1,7 +1,8 @@
 """Where documents come from (S3 in v1)."""
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from okb.core.model import DataSourceConfiguration
 
@@ -40,11 +41,6 @@ class DocumentSource(Protocol):
 
     async def fetch(self, uri: str) -> FetchedObject: ...
 
-    async def fetch_metadata(self, uri: str) -> dict[str, Any] | None:
-        """Reads the Bedrock-style sidecar (`<uri>.metadata.json`) and returns
-        its `metadataAttributes`, if the sidecar exists."""
-        ...
-
 
 class SourceAccess(Protocol):
     """Checks a data source's configuration against the real service."""
@@ -52,4 +48,15 @@ class SourceAccess(Protocol):
     async def check(self, configuration: DataSourceConfiguration) -> None:
         """Fails with `InvalidInputError`, saying why, unless the server can list
         the configured location with its own credentials."""
+        ...
+
+
+class DocumentSources(Protocol):
+    """Opens a data source's location for a sync."""
+
+    def open(
+        self, configuration: DataSourceConfiguration
+    ) -> AbstractAsyncContextManager[DocumentSource]:
+        """The documents at the configured location, for one sync. Fails with
+        `InvalidInputError` if the configuration names an unknown connection."""
         ...

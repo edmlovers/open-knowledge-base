@@ -1,6 +1,7 @@
 """The S3 access check against AWS Emulator, which checks signatures like S3."""
 
 import asyncio
+import hashlib
 import socket
 from typing import Any
 
@@ -9,8 +10,9 @@ from botocore.exceptions import ClientError
 
 from okb.adapters.sources.s3 import S3Access, S3Connection, S3Credentials
 from okb.config import AppConfig, S3ConnectionConfig
-from okb.core.errors import InvalidInputError
+from okb.core.errors import InvalidInputError, StorageError
 from okb.core.model import DataSourceConfiguration
+from okb.core.source import DocumentSource
 from tests.conftest import S3Server
 
 
@@ -159,3 +161,92 @@ async def test_no_credentials_at_all(monkeypatch: pytest.MonkeyPatch, s3_server:
     )
     with pytest.raises(InvalidInputError, match="S3 connection 'anon' has no credentials"):
         await S3Access({"anon": connection}).check(configuration("docs", "anon"))
+
+
+# ------------------------------------------------------------------ sync --
+
+
+async def listing(source: DocumentSource) -> list[list[str]]:
+    """Keys per page."""
+    pages, cursor = [], None
+    while True:
+        page = await source.list(cursor)
+        pages.append([o.uri.split("/", 3)[3] for o in page.objects])
+        if page.next_cursor is None:
+            return pages
+        cursor = page.next_cursor
+
+
+async def test_lists_documents_page_by_page(s3_server: S3Server, bucket: str) -> None:
+    s3_server.put(
+        bucket,
+        {
+            "docs/a.txt": "a",
+            "docs/b.md": "b",
+            "docs/a.txt.metadata.json": "{}",
+            "docs/folder/": "",
+            "docs/faq/c.txt": "c",
+            "faq/d.txt": "d",
+            "other/e.txt": "e",
+        },
+    )
+    s3 = access(s3_server)
+    s3.page_size = 2
+    config = configuration(bucket, inclusionPrefixes=["docs/", "faq/", "docs/faq/"])
+    async with s3.open(config) as source:
+        # The sidecar and the folder marker take room in the first pages.
+        assert await listing(source) == [
+            ["docs/a.txt"],
+            ["docs/b.md", "docs/faq/c.txt"],
+            [],
+            ["faq/d.txt"],
+            [],
+        ]
+    async with s3.open(configuration(bucket)) as source:
+        everything = [key for page in await listing(source) for key in page]
+    assert sorted(everything) == [
+        "docs/a.txt",
+        "docs/b.md",
+        "docs/faq/c.txt",
+        "faq/d.txt",
+        "other/e.txt",
+    ]
+
+
+async def test_the_etag_is_the_version(s3_server: S3Server, bucket: str) -> None:
+    s3_server.put(bucket, {"a.txt": "hello"})
+    async with access(s3_server).open(configuration(bucket)) as source:
+        listed = (await source.list(None)).objects[0]
+        fetched = await source.fetch(listed.uri)
+    assert listed.version == fetched.version == hashlib.md5(b"hello").hexdigest()  # noqa: S324
+    assert (listed.uri, listed.size) == (f"s3://{bucket}/a.txt", 5)
+    assert fetched.data == b"hello"
+
+
+async def test_fetch_errors(s3_server: S3Server, bucket: str) -> None:
+    async with access(s3_server).open(configuration(bucket)) as source:
+        with pytest.raises(InvalidInputError, match="no longer in bucket"):
+            await source.fetch(f"s3://{bucket}/gone.txt")
+        with pytest.raises(InvalidInputError, match="is not in bucket"):
+            await source.fetch("s3://elsewhere/a.txt")
+        with pytest.raises(InvalidInputError, match="not a listing cursor"):
+            await source.list("[7, null]")
+    with pytest.raises(InvalidInputError, match="unknown S3 connection"):
+        async with access(s3_server).open(configuration(bucket, "nope")):
+            pass
+
+
+async def test_an_unreachable_endpoint_is_retryable() -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    config = S3ConnectionConfig(
+        endpoint_url=f"http://127.0.0.1:{port}", access_key_id_env="K", secret_access_key_env="S"
+    )
+    connection = S3Connection.from_config("down", config, {"K": "k", "S": "s"})
+    async with S3Access({"down": connection}, sync_timeout_seconds=1).open(
+        configuration("docs", "down")
+    ) as source:
+        with pytest.raises(StorageError) as raised:
+            await source.list(None)
+    assert raised.value.retryable
