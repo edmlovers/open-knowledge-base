@@ -8,11 +8,15 @@ been applied and refuses to start otherwise.
 
 import hashlib
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import Any
 
 import psycopg
 from psycopg import sql
+from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from okb.core.errors import ConfigError, StorageError
@@ -150,3 +154,25 @@ def _check_known(applied: dict[int, str]) -> None:
 def storage_error(e: psycopg.Error) -> StorageError:
     """`OperationalError` covers lost connections and pool timeouts: worth retrying."""
     return StorageError(f"app database: {e}", retryable=isinstance(e, psycopg.OperationalError))
+
+
+@asynccontextmanager
+async def connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.AsyncConnection]:
+    """A pooled connection; database failures surface as `StorageError`.
+    Repositories catch the errors they map (unique or foreign key violations)
+    inside the block."""
+    try:
+        async with pool.connection() as conn:
+            yield conn
+    except psycopg.Error as e:
+        raise storage_error(e) from e
+
+
+async def fetch_all(
+    pool: AsyncConnectionPool, query: str, params: tuple[Any, ...]
+) -> list[dict[str, Any]]:
+    """Runs a query and returns its rows as dicts."""
+    async with connection(pool) as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        await cursor.execute(query, params)
+        return await cursor.fetchall()

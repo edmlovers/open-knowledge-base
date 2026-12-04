@@ -66,6 +66,9 @@ class S3Access:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> S3Access:
+        """Reads the standard AWS variables from `env` rather than leaving them
+        to botocore: okb's environment includes `.env`, which never reaches
+        `os.environ`, and tests pass their own."""
         return cls(
             credentials=S3Credentials.from_env(env),
             default_region=env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION"),

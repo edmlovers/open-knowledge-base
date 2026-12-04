@@ -4,6 +4,7 @@ Chunks are deliberately absent: they live only in the vector store, which is
 a separate database from the app database.
 """
 
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
@@ -88,13 +89,11 @@ type Description = Annotated[
 ]
 """As in Bedrock's `CreateKnowledgeBase` and `CreateDataSource`."""
 
-type KnowledgeBaseDescription = Description
-
 
 class KnowledgeBase(ApiOutput, frozen=True):
     id: KnowledgeBaseId
     name: KnowledgeBaseName
-    description: KnowledgeBaseDescription = None
+    description: Description = None
     embedding: EmbeddingSnapshot
     """Immutable after creation."""
     storage: StorageConfiguration
@@ -105,9 +104,20 @@ class KnowledgeBase(ApiOutput, frozen=True):
     updated_at: datetime
 
 
+_BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+
+
+def _check_bucket_name(value: str) -> str:
+    if not value:
+        raise ValueError("enter the bucket name")
+    if not _BUCKET_NAME.fullmatch(value):
+        raise ValueError("use 3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires")
+    return value
+
+
 type BucketName = Annotated[
     str,
-    StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"),
+    AfterValidator(_check_bucket_name),
     Field(description="3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires."),
 ]
 

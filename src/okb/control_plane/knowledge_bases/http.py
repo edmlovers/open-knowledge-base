@@ -16,7 +16,7 @@ from okb.control_plane.http import KnowledgeBaseIdParam, error_responses
 from okb.control_plane.knowledge_bases.service import CreateKnowledgeBase, KnowledgeBaseService
 from okb.core import model
 from okb.core.model import (
-    KnowledgeBaseDescription,
+    Description,
     KnowledgeBaseName,
     KnowledgeBaseStatus,
     SearchType,
@@ -71,7 +71,7 @@ class CreateStorageConfiguration(ApiModel):
 
 class CreateKnowledgeBaseRequest(ApiModel):
     name: KnowledgeBaseName
-    description: KnowledgeBaseDescription = None
+    description: Description = None
     knowledge_base_configuration: CreateKnowledgeBaseConfiguration
     storage_configuration: CreateStorageConfiguration
     default_search_type: SearchType = Field(

@@ -1,15 +1,13 @@
 """`DataSourceRepository` on the app database."""
 
-import builtins
 from datetime import UTC
 from typing import Any
 
 import psycopg
-from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from okb.control_plane.app_db import storage_error
+from okb.control_plane.app_db import connection, fetch_all
 from okb.core.errors import ConflictError, InternalError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId
 from okb.core.model import (
@@ -25,8 +23,6 @@ _COLUMNS = (
     " data_source_configuration, vector_ingestion_configuration, data_deletion_policy,"
     " created_at, updated_at"
 )
-
-type _Row = dict[str, Any]
 
 
 class PgDataSources:
@@ -55,7 +51,8 @@ class PgDataSources:
         )
 
     async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
-        rows = await self._fetch(
+        rows = await fetch_all(
+            self._pool,
             f"SELECT {_COLUMNS} FROM data_sources"  # noqa: S608 (constant columns)
             " WHERE knowledge_base_id = %s ORDER BY created_at, id",
             (kb_id,),
@@ -63,7 +60,8 @@ class PgDataSources:
         return [_from_row(row) for row in rows]
 
     async def get(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource | None:
-        rows = await self._fetch(
+        rows = await fetch_all(
+            self._pool,
             f"SELECT {_COLUMNS} FROM data_sources"  # noqa: S608 (constant columns)
             " WHERE knowledge_base_id = %s AND id = %s",
             (kb_id, ds_id),
@@ -91,39 +89,25 @@ class PgDataSources:
         )
 
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:
-        try:
-            async with self._pool.connection() as conn:
-                cursor = await conn.execute(
-                    "DELETE FROM data_sources WHERE knowledge_base_id = %s AND id = %s",
-                    (kb_id, ds_id),
-                )
-                return cursor.rowcount > 0
-        except psycopg.Error as e:
-            raise storage_error(e) from e
+        async with connection(self._pool) as conn:
+            cursor = await conn.execute(
+                "DELETE FROM data_sources WHERE knowledge_base_id = %s AND id = %s",
+                (kb_id, ds_id),
+            )
+            return cursor.rowcount > 0
 
     async def _write(self, ds: DataSource, query: str, params: tuple[Any, ...]) -> bool:
         """Runs an insert or update; returns whether it touched a row."""
-        try:
-            async with self._pool.connection() as conn:
+        async with connection(self._pool) as conn:
+            try:
                 cursor = await conn.execute(query, params)
-                return cursor.rowcount > 0
-        except psycopg.errors.UniqueViolation:
-            raise ConflictError(
-                f"the knowledge base already has a data source named {ds.name!r}"
-            ) from None
-        except psycopg.errors.ForeignKeyViolation:
-            raise NotFoundError(f"knowledge base {ds.knowledge_base_id}") from None
-        except psycopg.Error as e:
-            raise storage_error(e) from e
-
-    async def _fetch(self, query: str, params: tuple[Any, ...]) -> builtins.list[_Row]:
-        try:
-            async with self._pool.connection() as conn:
-                cursor = conn.cursor(row_factory=dict_row)
-                await cursor.execute(query, params)
-                return await cursor.fetchall()
-        except psycopg.Error as e:
-            raise storage_error(e) from e
+            except psycopg.errors.UniqueViolation:
+                raise ConflictError(
+                    f"the knowledge base already has a data source named {ds.name!r}"
+                ) from None
+            except psycopg.errors.ForeignKeyViolation:
+                raise NotFoundError(f"knowledge base {ds.knowledge_base_id}") from None
+            return cursor.rowcount > 0
 
 
 def _json_columns(ds: DataSource) -> tuple[Jsonb, Jsonb]:
@@ -134,7 +118,7 @@ def _json_columns(ds: DataSource) -> tuple[Jsonb, Jsonb]:
     )
 
 
-def _from_row(row: _Row) -> DataSource:
+def _from_row(row: dict[str, Any]) -> DataSource:
     try:
         return DataSource(
             id=DataSourceId(row["id"]),

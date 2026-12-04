@@ -516,7 +516,6 @@
     "schemas": {
       "BucketName": {
         "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
         "description": "3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires."
       },
       "ChunkingConfiguration": {
@@ -555,7 +554,7 @@
             "$ref": "#/components/schemas/KnowledgeBaseName"
           },
           "description": {
-            "$ref": "#/components/schemas/KnowledgeBaseDescription"
+            "$ref": "#/components/schemas/Description"
           },
           "knowledgeBaseConfiguration": {
             "$ref": "#/components/schemas/CreateKnowledgeBaseConfiguration"
@@ -1005,18 +1004,6 @@
           "vectorKnowledgeBaseConfiguration"
         ],
         "title": "KnowledgeBaseConfiguration"
-      },
-      "KnowledgeBaseDescription": {
-        "anyOf": [
-          {
-            "type": "string",
-            "maxLength": 200
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Up to 200 characters. A blank description is no description."
       },
       "KnowledgeBaseList": {
         "properties": {

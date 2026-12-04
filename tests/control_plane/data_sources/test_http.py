@@ -136,7 +136,7 @@ def test_creates_lists_gets_updates_and_deletes(
         ({"bogus": 1}, "bogus: Extra inputs are not permitted"),
         (
             {"dataSourceConfiguration": {"type": "S3", "s3Configuration": {"bucketName": ""}}},
-            "bucketName: String should match pattern",
+            "bucketName: Value error, enter the bucket name",
         ),
         (
             {"dataSourceConfiguration": {"type": "WEB", "s3Configuration": {"bucketName": "b"}}},
