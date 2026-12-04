@@ -181,7 +181,7 @@ async def test_an_unreachable_bucket_is_not_stored(
 async def test_needs_an_active_knowledge_base(
     service: DataSourceService, kb_id: KnowledgeBaseId
 ) -> None:
-    error = NotFoundError if kb_id != DELETING_KB.id else InvalidInputError
+    error = NotFoundError if kb_id != DELETING_KB.id else ConflictError
     with pytest.raises(error, match="knowledge base"):
         await service.create(kb_id, settings())
 

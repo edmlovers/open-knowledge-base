@@ -23,3 +23,4 @@ export function prefixesError(prefixes: string[]): string | undefined {
 export const MAX_TOKENS_LIMIT = 8192
 export const DEFAULT_MAX_TOKENS = 300
 export const DEFAULT_OVERLAP = 20
+export const MAX_OVERLAP = 99

@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
+from okb.core.errors import ConflictError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
 from okb.core.model import (
     DataDeletionPolicy,
@@ -120,7 +120,7 @@ class DataSourceService:
     async def _writable_knowledge_base(self, kb_id: KnowledgeBaseId) -> None:
         status = await self._knowledge_base(kb_id)
         if status is not KnowledgeBaseStatus.ACTIVE:
-            raise InvalidInputError(
+            raise ConflictError(
                 f"knowledge base {kb_id} is {status.value.lower()}; "
                 "data sources can change only while it is active"
             )

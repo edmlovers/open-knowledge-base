@@ -201,7 +201,7 @@ src/okb/
   cli.py                the `okb` command
 tests/                  mirrors src/okb
 ui/                     web UI (Vue 3, Naive UI)
-  src/features/<name>/  one folder per feature: api, pages, rules, routes
+  src/features/<name>/  one folder per feature: api, components, pages, rules, routes
   src/shared/           the typed API client generated from ui/openapi.json
 ```
 

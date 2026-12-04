@@ -188,7 +188,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
+            "description": "Invalid request, or the bucket cannot be listed",
             "content": {
               "application/json": {
                 "schema": {
@@ -208,7 +208,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name",
+            "description": "The knowledge base already has a data source of that name, or is not active",
             "content": {
               "application/json": {
                 "schema": {
@@ -369,7 +369,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
+            "description": "Invalid request, or the bucket cannot be listed",
             "content": {
               "application/json": {
                 "schema": {
@@ -389,7 +389,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name, or the data source is being deleted",
+            "description": "The knowledge base already has a data source of that name or is not active, or the data source is being deleted",
             "content": {
               "application/json": {
                 "schema": {

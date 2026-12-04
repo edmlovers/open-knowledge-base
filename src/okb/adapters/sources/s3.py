@@ -70,12 +70,14 @@ class S3Connection:
         credentials, missing = None, None
         if config.access_key_id_env is not None and config.secret_access_key_env is not None:
             names = [config.access_key_id_env, config.secret_access_key_env]
+            if config.session_token_env is not None:
+                names.append(config.session_token_env)
             missing = next((name for name in names if not env.get(name)), None)
             if missing is None:
                 credentials = S3Credentials(
                     env[config.access_key_id_env],
                     env[config.secret_access_key_env],
-                    env.get(config.session_token_env or "") or None,
+                    env[config.session_token_env] if config.session_token_env else None,
                 )
         return cls(
             id=connection_id,

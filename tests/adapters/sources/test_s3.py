@@ -142,6 +142,8 @@ def test_reads_the_connection_from_config_and_environment() -> None:
     )
     no_keys = S3Connection.from_config("aws", S3ConnectionConfig(), {"AWS_REGION": "eu-west-1"})
     assert (no_keys.credentials, no_keys.region) == (None, "eu-west-1")
+    no_token = S3Connection.from_config("c", config, {"K": "k", "S": "s"})
+    assert (no_token.credentials, no_token.missing_env) == (None, "T")
     explicit = S3Connection.from_config("r", S3ConnectionConfig(region="ap-1"), {"AWS_REGION": "x"})
     assert explicit.region == "ap-1"
 

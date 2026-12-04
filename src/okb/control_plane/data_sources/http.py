@@ -112,7 +112,7 @@ _ONE = _COLLECTION + "/{dataSourceId}"
 
 _INVALID = (
     HTTPStatus.BAD_REQUEST,
-    "Invalid request, the bucket cannot be listed, or the knowledge base is not active",
+    "Invalid request, or the bucket cannot be listed",
 )
 
 
@@ -127,7 +127,10 @@ _INVALID = (
     responses=error_responses(
         _INVALID,
         (HTTPStatus.NOT_FOUND, "No such knowledge base"),
-        (HTTPStatus.CONFLICT, "The knowledge base already has a data source of that name"),
+        (
+            HTTPStatus.CONFLICT,
+            ("The knowledge base already has a data source of that name, or is not active"),
+        ),
     ),
 )
 async def create_data_source(
@@ -173,8 +176,8 @@ async def get_data_source(
         (
             HTTPStatus.CONFLICT,
             (
-                "The knowledge base already has a data source of that name, or the data "
-                "source is being deleted"
+                "The knowledge base already has a data source of that name or is not "
+                "active, or the data source is being deleted"
             ),
         ),
     ),

@@ -27,6 +27,7 @@ import {
   DEFAULT_OVERLAP,
   DESCRIPTION_MAX,
   MAX_PREFIXES,
+  MAX_OVERLAP,
   MAX_TOKENS_LIMIT,
   bucketError,
   nameError,
@@ -229,7 +230,7 @@ function submit() {
           <NInputNumber v-model:value="maxTokens" :min="1" :max="MAX_TOKENS_LIMIT" />
         </NFormItem></NGi>
         <NGi><NFormItem label="Overlap between chunks (%)">
-          <NInputNumber v-model:value="overlapPercentage" :min="0" :max="99" />
+          <NInputNumber v-model:value="overlapPercentage" :min="0" :max="MAX_OVERLAP" />
         </NFormItem></NGi>
       </NGrid>
     </NCard>
@@ -237,7 +238,7 @@ function submit() {
     <NCard title="Data deletion policy" class="section">
       <NRadioGroup v-model:value="dataDeletionPolicy">
         <NSpace vertical>
-          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it</NRadio>
+          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it (from a later release)</NRadio>
           <NRadio value="RETAIN">Retain: keep its chunks in the vector store</NRadio>
         </NSpace>
       </NRadioGroup>
