@@ -220,6 +220,15 @@ class DocumentStatus(StrEnum):
     NOT_FOUND = "NOT_FOUND"
 
 
+class DocumentOutcome(StrEnum):
+    """What a sync did with a document; job statistics count these."""
+
+    NEW = "NEW"
+    MODIFIED = "MODIFIED"
+    UNCHANGED = "UNCHANGED"
+    FAILED = "FAILED"
+
+
 class Document(ApiOutput):
     id: DocumentId
     knowledge_base_id: KnowledgeBaseId
@@ -232,7 +241,32 @@ class Document(ApiOutput):
     """Hash of the parsing + chunking config used for the indexed version."""
     status: DocumentStatus
     status_reason: str | None = None
+    last_job_id: IngestionJobId | None = None
+    """The last sync that found the document in the source."""
+    last_outcome: DocumentOutcome | None = None
+    """What that sync did with it; `None` while it works on it."""
     updated_at: datetime
+
+    def is_current(self, source_version: str, config_hash: str) -> bool:
+        """Whether its chunks were made from this content with this configuration."""
+        return (
+            self.status is DocumentStatus.INDEXED
+            and self.source_version == source_version
+            and self.config_hash == config_hash
+        )
+
+    @property
+    def stored_version(self) -> str | None:
+        """The `document_version` its chunks carry, if it was ever indexed."""
+        if self.source_version is None or self.config_hash is None:
+            return None
+        return stored_version(self.source_version, self.config_hash)
+
+
+def stored_version(source_version: str, config_hash: str) -> str:
+    """The `document_version` written with each chunk: what the chunks were
+    made from. Chunks of any other version of a document are stale."""
+    return f"{source_version}:{config_hash}"
 
 
 class IngestionJobStatus(StrEnum):

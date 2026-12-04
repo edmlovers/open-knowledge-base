@@ -1,6 +1,7 @@
 """`IngestionJobRepository` on the app database."""
 
-from datetime import UTC
+from collections.abc import Collection
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -59,6 +60,15 @@ class PgIngestionJobs:
         )
         return [_from_row(row) for row in rows]
 
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None:
+        rows = await fetch_all(
+            self._pool,
+            f"SELECT {_COLUMNS} FROM ingestion_jobs"  # noqa: S608 (constant columns)
+            " WHERE data_source_id = %s AND status = ANY(%s)",
+            (ds_id, [s.value for s in RUNNING]),
+        )
+        return _from_row(rows[0]) if rows else None
+
     async def list(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, *, limit: int
     ) -> list[IngestionJob]:
@@ -88,6 +98,21 @@ class PgIngestionJobs:
                 "UPDATE ingestion_jobs SET status = %s, statistics = %s, failure_reasons = %s,"
                 " updated_at = %s WHERE id = %s",
                 (job.status.value, *_json_columns(job), job.updated_at, job.id),
+            )
+            return cursor.rowcount > 0
+
+    async def transition(
+        self,
+        job_id: IngestionJobId,
+        from_: Collection[IngestionJobStatus],
+        to: IngestionJobStatus,
+        now: datetime,
+    ) -> bool:
+        async with connection(self._pool) as conn:
+            cursor = await conn.execute(
+                "UPDATE ingestion_jobs SET status = %s, updated_at = %s"
+                " WHERE id = %s AND status = ANY(%s)",
+                (to.value, now, job_id, [s.value for s in from_]),
             )
             return cursor.rowcount > 0
 

@@ -105,6 +105,7 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
             DBOS(config={"name": "okb", "system_database_url": db_url, "log_level": "WARNING"})
             stack.callback(DBOS.destroy)
             DBOS.launch()
+            await sync_workflows.register_queue(config.ingestion.concurrent_documents)
             await sync_workflows.reconcile()
             yield
 
@@ -155,7 +156,7 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     jobs = PgIngestionJobs(app_db.pool)
     s3 = S3Access.from_config(config, env)
     app.state.data_sources = DataSourceService(
-        knowledge_bases=knowledge_bases, repository=data_sources, source_access=s3
+        knowledge_bases=knowledge_bases, repository=data_sources, jobs=jobs, source_access=s3
     )
     sync_deps = SyncDeps(
         knowledge_bases=knowledge_bases,
@@ -173,6 +174,7 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
         knowledge_bases=knowledge_bases,
         data_sources=data_sources,
         repository=jobs,
+        documents=documents,
         runner=sync_workflows,
     )
     app.state.documents = DocumentService(

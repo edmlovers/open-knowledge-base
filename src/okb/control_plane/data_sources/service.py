@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +16,7 @@ from okb.core.model import (
     DataSourceName,
     DataSourceStatus,
     Description,
+    IngestionJob,
     KnowledgeBaseStatus,
     VectorIngestionConfiguration,
 )
@@ -23,6 +24,12 @@ from okb.core.repository import DataSourceRepository, KnowledgeBaseRepository
 from okb.core.source import SourceAccess
 
 log = logging.getLogger(__name__)
+
+
+class RunningJobs(Protocol):
+    """The part of `IngestionJobRepository` the data sources need."""
+
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None: ...
 
 
 class DataSourceSettings(BaseModel, frozen=True, extra="forbid"):
@@ -48,11 +55,13 @@ class DataSourceService:
         *,
         knowledge_bases: KnowledgeBaseRepository,
         repository: DataSourceRepository,
+        jobs: RunningJobs,
         source_access: SourceAccess,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._knowledge_bases = knowledge_bases
         self._repository = repository
+        self._jobs = jobs
         self._source_access = source_access
         self._clock = clock
 
@@ -106,8 +115,14 @@ class DataSourceService:
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
         """Removes the record, with its jobs and documents. The data source's
         chunks stay in the vector store whatever its `dataDeletionPolicy`, until
-        deletion honours it."""
+        deletion honours it.
+
+        Refused while a sync runs: its documents in progress would leave chunks
+        behind that no document owns."""
         await self._knowledge_base(kb_id)
+        running = await self._jobs.running(ds_id)
+        if running is not None and running.knowledge_base_id == kb_id:
+            raise ConflictError(f"data source {ds_id} is being synced; stop the sync first")
         if not await self._repository.delete(kb_id, ds_id):
             raise NotFoundError(f"data source {ds_id}")
         log.info("data source %s deleted from knowledge base %s", ds_id, kb_id)

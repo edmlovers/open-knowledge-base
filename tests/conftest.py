@@ -252,6 +252,10 @@ class StubEmbedder:
     delay: float = 0
     """Seconds each request takes."""
     requests: list[dict[str, Any]] = field(default_factory=list)
+    in_flight: int = 0
+    most_in_flight: int = 0
+    """The most requests it served at once."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 @pytest.fixture
@@ -264,8 +268,13 @@ def stub_embedder() -> Iterator[StubEmbedder]:
             request = json.loads(self.rfile.read(length))
             request["authorization"] = self.headers.get("Authorization")
             request["path"] = self.path
-            stub.requests.append(request)
+            with stub.lock:
+                stub.requests.append(request)
+                stub.in_flight += 1
+                stub.most_in_flight = max(stub.most_in_flight, stub.in_flight)
             time.sleep(stub.delay)
+            with stub.lock:
+                stub.in_flight -= 1
             if stub.status == 200:
                 data = [
                     {"index": i, "embedding": [0.5] * stub.dimensions}

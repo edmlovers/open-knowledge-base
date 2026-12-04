@@ -320,18 +320,27 @@ class PgVectorStore:
         raise _not_yet("querying chunks")
 
     async def document_versions(
-        self, index: IndexRef, data_source_id: DataSourceId
+        self,
+        index: IndexRef,
+        data_source_id: DataSourceId,
+        *,
+        after: DocumentId | None = None,
+        limit: int = 1000,
     ) -> list[StoredDocumentVersion]:
         check_names(index.index_name, index.field_mapping)
+        table = _quote_table(index.index_name)
+        query = (
+            "SELECT DISTINCT document_id, document_version"  # noqa: S608 (checked names)
+            f" FROM {table} WHERE data_source_id = %(ds)s AND document_id IN ("
+            f"   SELECT DISTINCT document_id FROM {table} WHERE data_source_id = %(ds)s"
+            "    AND (%(after)s::uuid IS NULL OR document_id > %(after)s)"
+            "    ORDER BY document_id LIMIT %(limit)s"
+            ") ORDER BY document_id, document_version"
+        )
         try:
             async with self._pool.connection() as conn:
                 cursor = await conn.execute(
-                    sql.SQL(
-                        "SELECT DISTINCT document_id, document_version"  # noqa: S608 (checked names)
-                        f" FROM {_quote_table(index.index_name)} WHERE data_source_id = %s"
-                        " ORDER BY document_id, document_version"
-                    ),
-                    (data_source_id,),
+                    sql.SQL(query), {"ds": data_source_id, "after": after, "limit": limit}
                 )
                 rows = await cursor.fetchall()
         except psycopg.Error as e:

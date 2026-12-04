@@ -10,3 +10,8 @@ class IngestionRunner(Protocol):
         """Queues a job already stored as `STARTING` to run in the background,
         and returns at once. Queuing the same job twice runs it once."""
         ...
+
+    async def stop(self, job: IngestionJob) -> None:
+        """Stops a job already stored as `STOPPING`: it starts no new work,
+        finishes the documents in progress, then ends as `STOPPED`."""
+        ...

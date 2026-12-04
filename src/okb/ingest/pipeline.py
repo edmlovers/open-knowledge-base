@@ -15,7 +15,7 @@ from okb.core.chunk import Chunker, TextChunk
 from okb.core.embedding import EmbeddingProvider, InputType
 from okb.core.errors import ParseError, ProviderError
 from okb.core.ids import DataSourceId, DocumentId, KnowledgeBaseId, derive_chunk_id
-from okb.core.model import VectorIngestionConfiguration
+from okb.core.model import VectorIngestionConfiguration, stored_version
 from okb.core.parse import ParsedDocument, ParseInput, Parser
 from okb.core.source import DocumentSource, FetchedObject, SourceObject, check_size
 from okb.core.vector import ChunkRecord, DeleteDocument, IndexRef, VectorStore
@@ -42,7 +42,7 @@ class DocumentVersion:
     @property
     def stored(self) -> str:
         """The version written with each chunk, which old chunks are deleted by."""
-        return f"{self.source_version}:{self.config_hash}"
+        return stored_version(self.source_version, self.config_hash)
 
 
 def config_hash(

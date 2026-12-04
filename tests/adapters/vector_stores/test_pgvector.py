@@ -284,3 +284,24 @@ async def test_queries_are_not_there_yet(store: PgVectorStore) -> None:
     with pytest.raises(UnsupportedError):
         await store.query(spec().index, None)  # type: ignore[arg-type]
     assert store.capabilities.hybrid_search
+
+
+async def test_document_versions_come_in_pages_of_whole_documents(
+    store: PgVectorStore, vector_db_url: str
+) -> None:
+    run(vector_db_url, *create_table_sql("paged", FieldMapping(), 8))
+    ref = spec("paged").index
+    ds = new_data_source_id()
+    docs = sorted(new_document_id() for _ in range(3))
+    records = [
+        chunk(f"{i * 10 + v:032x}", doc, ds, f"v{v}")
+        for i, doc in enumerate(docs)
+        for v in range(2)
+    ]
+    await store.upsert(ref, records)
+
+    first = await store.document_versions(ref, ds, limit=2)
+    assert [v.document_id for v in first] == [docs[0], docs[0], docs[1], docs[1]]
+    rest = await store.document_versions(ref, ds, after=docs[1], limit=2)
+    assert rest == [StoredDocumentVersion(docs[2], "v0"), StoredDocumentVersion(docs[2], "v1")]
+    assert await store.document_versions(ref, ds, after=docs[2]) == []

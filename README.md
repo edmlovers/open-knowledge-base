@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Open Knowledge Base is in early development.** Syncing text and Markdown documents from S3 into pgvector works; retrieval is not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
+> **Open Knowledge Base is in early development.** Syncing text and Markdown documents from S3 into pgvector works, incrementally; retrieval is not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
 
 ---
 
@@ -71,7 +71,9 @@ The checklist tracks what the first release will contain.
 - A **data source** belongs to a knowledge base and says where documents come from and how to parse and chunk them.
 - **Chunks live only in the vector database.** The app database holds configuration and state, never document content.
 - Chunk ids are derived deterministically from the document, its version and the processing config, so retrying ingestion never duplicates data.
-- A sync runs in the background as a durable [DBOS](https://github.com/dbos-inc/dbos-transact-py) workflow, which keeps its state in the app database (in a `dbos` schema it creates at startup). If the server stops mid-sync, the job resumes where it left off at the next start; if the server was upgraded in between, the job fails instead, and you start it again.
+- A sync indexes only what changed: documents that are new or modified (by S3 ETag), or that were indexed with another parsing or chunking configuration. It deletes the documents no longer in the source, and any chunks a crash left behind. Running it again changes nothing.
+- A sync runs in the background as durable [DBOS](https://github.com/dbos-inc/dbos-transact-py) workflows, which keep their state in the app database (in a `dbos` schema created at startup). Documents wait in a queue and are indexed several at a time (`[ingestion] concurrent_documents`, 8 by default). If the server stops mid-sync, the job resumes where it left off at the next start; if the server was upgraded in between, the job fails instead, and you start it again. A running sync can be stopped: it finishes the documents in progress first.
+- For now, run one server per app database: a second one would not resume the first one's syncs.
 
 ## Getting started
 
@@ -116,6 +118,9 @@ version = 1
 
 [server]
 bind = "127.0.0.1:8080"
+
+[ingestion]
+concurrent_documents = 8                # documents indexed at once, across all syncs
 
 [app_db]
 url_env = "APP_DATABASE_URL"            # name of the env var, never the value
@@ -164,7 +169,7 @@ An embedding model entry used by a knowledge base is **immutable**. Changing its
 |---|---|
 | `Retrieve` | Planned for v1 |
 | `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
-| `StartIngestionJob` / `StopIngestionJob` equivalents | Planned for v1, in the control-plane API |
+| `StartIngestionJob` / `StopIngestionJob` / `GetIngestionJob` / `ListIngestionJobs` equivalents | In the control-plane API |
 | `RetrieveAndGenerate` (+ streaming) | Later |
 | Control plane (`CreateKnowledgeBase`, IAM, ARNs) | Not planned: Open Knowledge Base has its own REST API |
 

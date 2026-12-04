@@ -1,7 +1,7 @@
 """HTTP routes of ingestion jobs, under a data source.
 
-Shaped after Bedrock's `StartIngestionJob`, `GetIngestionJob` and
-`ListIngestionJobs`.
+Shaped after Bedrock's `StartIngestionJob`, `GetIngestionJob`,
+`ListIngestionJobs` and `StopIngestionJob`.
 """
 
 import uuid
@@ -73,8 +73,9 @@ _NOT_FOUND = (HTTPStatus.NOT_FOUND, "No such knowledge base or data source")
     _COLLECTION,
     operation_id="startIngestionJob",
     summary="Starts syncing a data source.",
-    description="Indexes every document under the data source's location, in the "
-    "background. Poll the job for its progress.",
+    description="In the background, indexes the documents under the data source's location "
+    "that are new or changed (or were indexed with another parsing or chunking configuration), "
+    "and deletes those no longer there. Poll the job for its progress.",
     status_code=HTTPStatus.ACCEPTED,
     response_description="The job, starting",
     responses=error_responses(
@@ -121,3 +122,25 @@ async def get_ingestion_job(
     service: Service,
 ) -> IngestionJob:
     return IngestionJob.of(await service.get(kb_id, ds_id, job_id))
+
+
+@router.post(
+    _COLLECTION + "/{ingestionJobId}/stop",
+    operation_id="stopIngestionJob",
+    summary="Stops a running ingestion job.",
+    description="The job starts no new work and finishes the documents in progress, then "
+    "ends as `STOPPED`. Documents removed from the source are deleted only by a job that "
+    "completes.",
+    response_description="The job, stopping",
+    responses=error_responses(
+        (HTTPStatus.NOT_FOUND, "No such knowledge base, data source or job"),
+        (HTTPStatus.CONFLICT, "The job has ended"),
+    ),
+)
+async def stop_ingestion_job(
+    kb_id: KnowledgeBaseIdParam,
+    ds_id: DataSourceIdParam,
+    job_id: IngestionJobIdParam,
+    service: Service,
+) -> IngestionJob:
+    return IngestionJob.of(await service.stop(kb_id, ds_id, job_id))

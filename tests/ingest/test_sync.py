@@ -67,6 +67,12 @@ def put(s3_server: S3Server, bucket: str) -> Callable[[dict[str, str | bytes]], 
 
 
 @pytest.fixture
+def remove(s3_server: S3Server, bucket: str) -> Callable[..., None]:
+    """Deletes objects from the data source's bucket."""
+    return lambda *keys: s3_server.delete(bucket, *keys)
+
+
+@pytest.fixture
 def data_source(client: TestClient, bucket: str) -> str:
     """A knowledge base with one data source, under `docs/`, in 20-token chunks.
     Returns the data source's path."""
@@ -149,9 +155,9 @@ def test_syncs_documents_into_the_vector_store(
     client: TestClient,
     data_source: str,
     put: Callable[[dict[str, str | bytes]], None],
-    bucket: str,
     env: dict[str, str],
     stub_embedder: StubEmbedder,
+    remove: Callable[..., None],
 ) -> None:
     put(
         {
@@ -191,22 +197,49 @@ def test_syncs_documents_into_the_vector_store(
     # Documents are embedded with the model's document prefix.
     assert "doc: A short note." in [t for r in stub_embedder.requests for t in r["input"]]
 
-    # Again, unchanged: every document is processed again, and replaces itself.
+    # Again, unchanged: nothing is fetched or embedded, and the chunks stay.
+    embedded = len(stub_embedder.requests)
     job = sync(client, data_source)
-    assert job["statistics"]["numberOfNewDocumentsIndexed"] == 0
-    assert job["statistics"]["numberOfModifiedDocumentsIndexed"] == 2
+    assert counts(job) == {"scanned": 5, "new": 0, "modified": 0, "deleted": 0, "failed": 3}
+    assert len(stub_embedder.requests) == embedded
     assert chunks(env) == stored
+    assert documents(client, data_source)["guide.md"] == ("INDEXED", None)
 
-    # A new chunking configuration replaces the old chunks.
-    res = client.put(data_source, json=data_source_body(bucket, {"chunkingStrategy": "NONE"}))
-    assert res.status_code == 200, res.text
-    put({"docs/note.txt": "A longer note."})
+    # One file edited, one removed, one added: exactly that work is done.
+    put({"docs/note.txt": "A longer note.", "docs/added.txt": "Brand new."})
+    remove("docs/guide.md")
     job = sync(client, data_source)
-    assert job["status"] == "COMPLETE"
+    assert counts(job) == {"scanned": 5, "new": 1, "modified": 1, "deleted": 1, "failed": 3}
+    assert len(stub_embedder.requests) == embedded + 2
     after = chunks(env)
+    assert sorted(after) == ["added.txt", "note.txt"]
     assert [text for text, _ in after["note.txt"]] == ["A longer note."]
-    assert len(after["guide.md"]) == 1
-    assert after["guide.md"][0][1] != stored["guide.md"][0][1]
+    assert after["note.txt"][0][1] != stored["note.txt"][0][1]
+    assert "guide.md" not in documents(client, data_source)
+
+    # A new chunking configuration re-indexes every document.
+    configured = client.get(data_source).json()
+    configured["vectorIngestionConfiguration"] = {
+        "chunkingConfiguration": {"chunkingStrategy": "NONE"}
+    }
+    res = client.put(data_source, json={k: configured[k] for k in data_source_body("b")})
+    assert res.status_code == 200, res.text
+    job = sync(client, data_source)
+    assert counts(job) == {"scanned": 5, "new": 0, "modified": 2, "deleted": 0, "failed": 3}
+    rechunked = chunks(env)
+    assert sorted(rechunked) == ["added.txt", "note.txt"]
+    assert rechunked["note.txt"][0][1] != after["note.txt"][0][1]
+
+
+def counts(job: dict[str, Any]) -> dict[str, int]:
+    s = job["statistics"]
+    return {
+        "scanned": s["numberOfDocumentsScanned"],
+        "new": s["numberOfNewDocumentsIndexed"],
+        "modified": s["numberOfModifiedDocumentsIndexed"],
+        "deleted": s["numberOfDocumentsDeleted"],
+        "failed": s["numberOfDocumentsFailed"],
+    }
 
 
 def test_a_job_fails_when_the_bucket_cannot_be_listed(
@@ -421,3 +454,112 @@ def test_a_job_failed_before_its_workflow_began_stays_failed(
     assert stored["status"] == "FAILED"
     assert stored["statistics"]["numberOfDocumentsScanned"] == 0
     assert len(stub_embedder.requests) == embedded_before
+
+
+def test_documents_are_indexed_in_parallel(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put({f"docs/{i}.txt": f"note {i}" for i in range(6)})
+    stub_embedder.delay = 0.5
+    job = sync(client, data_source)
+    assert counts(job)["new"] == 6
+    assert stub_embedder.most_in_flight > 1
+
+
+def test_a_stopped_job_finishes_its_documents_in_progress(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+    remove: Callable[..., None],
+) -> None:
+    put({f"docs/{i:02}.txt": f"note {i}" for i in range(12)})
+    put({"docs/gone.txt": "indexed, then removed"})
+    sync(client, data_source)
+    remove("docs/gone.txt")
+    put({f"docs/{i:02}.txt": f"note {i}, edited" for i in range(12)})
+    stub_embedder.delay = 1
+    embedded = len(stub_embedder.requests)
+    job = client.post(f"{data_source}/ingestion-jobs").json()
+    one = f"{data_source}/ingestion-jobs/{job['ingestionJobId']}"
+    deadline = time.monotonic() + 30
+    while len(stub_embedder.requests) == embedded:  # the first documents are being embedded
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    res = client.post(f"{one}/stop")
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "STOPPING"
+    assert client.delete(data_source).status_code == 409  # not while it runs
+    deadline = time.monotonic() + 60
+    while (job := client.get(one).json())["status"] == "STOPPING":
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    assert job["status"] == "STOPPED"
+    modified = counts(job)["modified"]
+    assert 0 < modified < 12  # the documents in progress, not those queued
+    assert len(stub_embedder.requests) - embedded == modified
+    # A stopped job deletes nothing: it may not have seen every document.
+    assert "gone.txt" in documents(client, data_source)
+    res = client.post(f"{one}/stop")
+    assert res.status_code == 409
+    assert "only a running job can be stopped" in res.json()["message"]
+
+    stub_embedder.delay = 0
+    job = sync(client, data_source)
+    assert counts(job) == {
+        "scanned": 12,
+        "new": 0,
+        "modified": 12 - modified,
+        "deleted": 1,
+        "failed": 0,
+    }
+    assert all(status == ("INDEXED", None) for status in documents(client, data_source).values())
+
+
+def test_stale_chunks_are_deleted(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+) -> None:
+    put({"docs/a.txt": "a"})
+    sync(client, data_source)
+    indexed = chunks(env)
+    # As a crash between writing a version and committing it would leave them,
+    # and the chunks of a document no longer tracked.
+    with psycopg.connect(env["VECTOR_DATABASE_URL"]) as conn:
+        conn.execute(
+            "INSERT INTO docs (id, document_id, data_source_id, document_version, source_uri,"
+            " text, embedding, metadata)"
+            " SELECT id || '-stale', document_id, data_source_id, 'other:version', source_uri,"
+            " 'stale', embedding, metadata FROM docs"
+            " UNION ALL SELECT id || '-orphan', gen_random_uuid(), data_source_id,"
+            " document_version, source_uri, 'orphan', embedding, metadata FROM docs"
+        )
+    assert len(chunks(env)["a.txt"]) == 3
+    job = sync(client, data_source)
+    assert counts(job)["scanned"] == 1
+    assert chunks(env) == indexed
+
+
+def test_a_job_fails_when_its_vector_table_is_gone(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+) -> None:
+    put({"docs/a.txt": "a"})
+    with psycopg.connect(env["VECTOR_DATABASE_URL"], autocommit=True) as conn:
+        conn.execute("DROP TABLE docs")
+    job = sync(client, data_source)
+    assert job["status"] == "FAILED"
+    [why] = job["failureReasons"]
+    assert "docs" in why
+    status, reason = documents(client, data_source)["a.txt"]
+    assert status == "FAILED"
+    assert reason is not None
+    assert "docs" in reason

@@ -80,3 +80,24 @@ export function useDocuments(
     refetchInterval: () => (toValue(running) ? POLL_MS : false),
   })
 }
+
+/** Asks a running job to stop: it finishes the documents in progress, then ends as stopped. */
+export function useStopIngestionJob(
+  kbId: MaybeRefOrGetter<string>,
+  dsId: MaybeRefOrGetter<string>,
+) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async (jobId: string): Promise<IngestionJob> => {
+      const { data, error } = await api.POST(
+        '/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}/ingestion-jobs/{ingestionJobId}/stop',
+        { params: { path: { ...params(toValue(kbId), toValue(dsId)).path, ingestionJobId: jobId } } },
+      )
+      if (data === undefined) throw new Error(errorMessage(error, 'Cannot stop the sync'))
+      return data
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.jobs(toValue(kbId), toValue(dsId)) })
+    },
+  })
+}

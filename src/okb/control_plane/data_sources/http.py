@@ -193,11 +193,15 @@ async def update_data_source(
     operation_id="deleteDataSource",
     summary="Deletes a data source.",
     description="Removes the data source with its sync jobs and document list. Its chunks "
-    "stay in the vector store for now, whatever its `dataDeletionPolicy`.",
+    "stay in the vector store for now, whatever its `dataDeletionPolicy`. Refused while "
+    "a sync runs.",
     status_code=HTTPStatus.NO_CONTENT,
     response_class=Response,
     response_description="The data source is gone",
-    responses=error_responses((HTTPStatus.NOT_FOUND, "No such knowledge base or data source")),
+    responses=error_responses(
+        (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
+        (HTTPStatus.CONFLICT, "The data source is being synced"),
+    ),
 )
 async def delete_data_source(
     kb_id: KnowledgeBaseIdParam, ds_id: DataSourceIdParam, service: Service

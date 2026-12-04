@@ -8,13 +8,21 @@ from pydantic import ValidationError
 
 from okb.control_plane.data_sources.service import DataSourceService, DataSourceSettings
 from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
-from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id, new_knowledge_base_id
+from okb.core.ids import (
+    DataSourceId,
+    IngestionJobId,
+    KnowledgeBaseId,
+    new_data_source_id,
+    new_knowledge_base_id,
+)
 from okb.core.model import (
     DataDeletionPolicy,
     DataSource,
     DataSourceConfiguration,
     DataSourceStatus,
     EmbeddingSnapshot,
+    IngestionJob,
+    IngestionJobStatus,
     KnowledgeBase,
     KnowledgeBaseStatus,
     StorageConfiguration,
@@ -99,6 +107,16 @@ class Access:
             raise InvalidInputError("may not list it")
 
 
+class RunningJobs:
+    """The data sources being synced."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[DataSourceId, IngestionJob] = {}
+
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None:
+        return self.jobs.get(ds_id)
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = NOON
@@ -127,10 +145,18 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def service(repository: Repository, access: Access, clock: Clock) -> DataSourceService:
+def running() -> RunningJobs:
+    return RunningJobs()
+
+
+@pytest.fixture
+def service(
+    repository: Repository, running: RunningJobs, access: Access, clock: Clock
+) -> DataSourceService:
     return DataSourceService(
         knowledge_bases=KnowledgeBases(KB, DELETING_KB),
         repository=repository,
+        jobs=running,
         source_access=access,
         clock=clock,
     )
@@ -241,6 +267,24 @@ async def test_deletes(service: DataSourceService) -> None:
     assert await service.list(KB.id) == []
     with pytest.raises(NotFoundError):
         await service.delete(KB.id, ds.id)
+
+
+async def test_a_data_source_being_synced_cannot_be_deleted(
+    service: DataSourceService, running: RunningJobs
+) -> None:
+    ds = await service.create(KB.id, settings())
+    running.jobs[ds.id] = IngestionJob(
+        id=IngestionJobId(new_data_source_id()),
+        knowledge_base_id=KB.id,
+        data_source_id=ds.id,
+        status=IngestionJobStatus.IN_PROGRESS,
+        started_at=NOON,
+        updated_at=NOON,
+    )
+    with pytest.raises(ConflictError, match="stop the sync first"):
+        await service.delete(KB.id, ds.id)
+    del running.jobs[ds.id]
+    await service.delete(KB.id, ds.id)
 
 
 async def test_a_data_source_belongs_to_its_knowledge_base(

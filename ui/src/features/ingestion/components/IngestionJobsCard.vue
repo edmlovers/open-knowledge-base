@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// A data source's sync jobs, with the button that starts one. Refreshes on its
-// own while a job runs.
+// A data source's sync jobs, with the buttons that start one and stop the one
+// running. Refreshes on its own while a job runs.
 import { computed, h } from 'vue'
 import {
   type DataTableColumns,
@@ -13,7 +13,13 @@ import {
   useMessage,
 } from 'naive-ui'
 import { formatDate } from '@/features/knowledge-bases/labels'
-import { type IngestionJob, isRunning, useIngestionJobs, useStartIngestionJob } from '../api'
+import {
+  type IngestionJob,
+  isRunning,
+  useIngestionJobs,
+  useStartIngestionJob,
+  useStopIngestionJob,
+} from '../api'
 import { jobStatus } from '../labels'
 
 const props = defineProps<{ knowledgeBaseId: string; dataSourceId: string; syncable: boolean }>()
@@ -23,11 +29,24 @@ const kbId = computed(() => props.knowledgeBaseId)
 const dsId = computed(() => props.dataSourceId)
 const jobs = useIngestionJobs(kbId, dsId)
 const start = useStartIngestionJob(kbId, dsId)
-const running = computed(() => jobs.data.value?.some(isRunning) ?? false)
+const stop = useStopIngestionJob(kbId, dsId)
+const current = computed(() => jobs.data.value?.find(isRunning))
+const running = computed(() => current.value !== undefined)
+const stoppable = computed(
+  () => current.value?.status === 'STARTING' || current.value?.status === 'IN_PROGRESS',
+)
 
 function sync() {
   start.mutate(undefined, {
     onSuccess: () => message.success('Sync started'),
+    onError: (e) => message.error(e.message),
+  })
+}
+
+function stopSync() {
+  if (current.value === undefined) return
+  stop.mutate(current.value.ingestionJobId, {
+    onSuccess: () => message.info('Stopping: documents in progress are finished first'),
     onError: (e) => message.error(e.message),
   })
 }
@@ -69,6 +88,16 @@ defineExpose({ running })
   <NCard title="Sync jobs" class="section">
     <template #header-extra>
       <NButton
+        v-if="running"
+        size="small"
+        class="stop"
+        :disabled="!stoppable"
+        :loading="stop.isPending.value"
+        @click="stopSync"
+      >
+        Stop
+      </NButton>
+      <NButton
         type="primary"
         size="small"
         :disabled="!syncable || running"
@@ -100,5 +129,9 @@ defineExpose({ running })
 <style scoped>
 .section {
   margin-bottom: 16px;
+}
+
+.stop {
+  margin-right: 8px;
 }
 </style>

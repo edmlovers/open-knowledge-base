@@ -15,6 +15,7 @@ from okb.core.model import (
 )
 from okb.core.repository import (
     DataSourceRepository,
+    DocumentRepository,
     IngestionJobRepository,
     KnowledgeBaseRepository,
 )
@@ -22,6 +23,9 @@ from okb.core.repository import (
 log = logging.getLogger(__name__)
 
 MAX_LISTED_JOBS = 100
+
+RUNNING = frozenset({IngestionJobStatus.STARTING, IngestionJobStatus.IN_PROGRESS})
+"""Jobs that can be stopped."""
 
 
 def _utc_now() -> datetime:
@@ -35,12 +39,14 @@ class IngestionJobService:
         knowledge_bases: KnowledgeBaseRepository,
         data_sources: DataSourceRepository,
         repository: IngestionJobRepository,
+        documents: DocumentRepository,
         runner: IngestionRunner,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._knowledge_bases = knowledge_bases
         self._data_sources = data_sources
         self._repository = repository
+        self._documents = documents
         self._runner = runner
         self._clock = clock
 
@@ -91,7 +97,7 @@ class IngestionJobService:
     ) -> list[IngestionJob]:
         """Newest first."""
         await self._data_source(kb_id, ds_id)
-        return await self._repository.list(kb_id, ds_id, limit=limit)
+        return [await self._live(j) for j in await self._repository.list(kb_id, ds_id, limit=limit)]
 
     async def get(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, job_id: IngestionJobId
@@ -100,7 +106,38 @@ class IngestionJobService:
         job = await self._repository.get(kb_id, ds_id, job_id)
         if job is None:
             raise NotFoundError(f"ingestion job {job_id}")
-        return job
+        return await self._live(job)
+
+    async def stop(
+        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, job_id: IngestionJobId
+    ) -> IngestionJob:
+        """Asks a running job to stop: it starts no new work, finishes the
+        documents in progress, then ends as `STOPPED`. Stopping a job that is
+        stopping already does nothing more."""
+        job = await self.get(kb_id, ds_id, job_id)
+        if job.status is IngestionJobStatus.STOPPING:
+            return job
+        stopping = job.status in RUNNING and await self._repository.transition(
+            job_id, RUNNING, IngestionJobStatus.STOPPING, self._clock()
+        )
+        if not stopping:
+            job = await self.get(kb_id, ds_id, job_id)  # it may have ended meanwhile
+            if job.status is IngestionJobStatus.STOPPING:
+                return job
+            raise ConflictError(
+                f"ingestion job {job_id} is {job.status.value.lower()}; "
+                "only a running job can be stopped"
+            )
+        await self._runner.stop(job)
+        log.info("ingestion job %s stopping", job_id)
+        return await self.get(kb_id, ds_id, job_id)
+
+    async def _live(self, job: IngestionJob) -> IngestionJob:
+        """A running job's statistics are counted from its documents as it goes;
+        an ended job's were saved when it ended."""
+        if job.status not in {*RUNNING, IngestionJobStatus.STOPPING}:
+            return job
+        return job.model_copy(update={"statistics": await self._documents.statistics(job.id)})
 
     async def _data_source(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
         if await self._knowledge_bases.get(kb_id) is None:

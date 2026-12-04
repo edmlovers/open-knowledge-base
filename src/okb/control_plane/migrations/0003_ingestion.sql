@@ -32,6 +32,13 @@ CREATE TABLE documents (
     status            text NOT NULL CHECK (status IN
         ('STARTING', 'IN_PROGRESS', 'INDEXED', 'FAILED', 'DELETING', 'NOT_FOUND')),
     status_reason     text,
+    -- The last job that found the document in the source, and what that job
+    -- did with it (NULL while it works on it). A sync deletes the documents
+    -- it did not find; job statistics are counted from these.
+    last_job_id       uuid,
+    last_outcome      text CHECK (last_outcome IN ('NEW', 'MODIFIED', 'UNCHANGED', 'FAILED')),
     updated_at        timestamptz NOT NULL,
     CONSTRAINT documents_uri_key UNIQUE (data_source_id, uri)
 );
+
+CREATE INDEX documents_by_last_job ON documents (last_job_id, last_outcome);

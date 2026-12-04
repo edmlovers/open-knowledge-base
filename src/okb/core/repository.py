@@ -5,6 +5,7 @@ reads knowledge base configuration through them too, so they live here rather
 than in the control plane.
 """
 
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -12,8 +13,10 @@ from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBase
 from okb.core.model import (
     DataSource,
     Document,
-    DocumentStatus,
+    DocumentOutcome,
     IngestionJob,
+    IngestionJobStatistics,
+    IngestionJobStatus,
     KnowledgeBase,
 )
 
@@ -70,6 +73,10 @@ class IngestionJobRepository(Protocol):
         """Every job not ended yet, of every data source."""
         ...
 
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None:
+        """The data source's job not ended yet, if any."""
+        ...
+
     async def list(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, *, limit: int
     ) -> list[IngestionJob]:
@@ -85,28 +92,76 @@ class IngestionJobRepository(Protocol):
         job still existed."""
         ...
 
+    async def transition(
+        self,
+        job_id: IngestionJobId,
+        from_: Collection[IngestionJobStatus],
+        to: IngestionJobStatus,
+        now: datetime,
+    ) -> bool:
+        """Changes the status only if it is one of `from_`, atomically. Returns
+        whether it changed."""
+        ...
+
 
 class DocumentRepository(Protocol):
     """Where the documents found by syncs are tracked, each under its data source."""
 
-    async def track(
-        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, uri: str, now: datetime
-    ) -> Document:
-        """The document at `uri`, recorded as `STARTING` if it is new. Fails with
-        `NotFoundError` if the data source is gone."""
+    async def track_many(
+        self,
+        kb_id: KnowledgeBaseId,
+        ds_id: DataSourceId,
+        uris: Sequence[str],
+        job_id: IngestionJobId,
+        now: datetime,
+    ) -> list[Document]:
+        """Records that job `job_id` found the documents at `uris` (new ones as
+        `STARTING`) and returns them, otherwise as they were, in any order.
+        Fails with `NotFoundError` if the data source is gone."""
         ...
 
-    async def set_status(
-        self, doc_id: DocumentId, status: DocumentStatus, reason: str | None, now: datetime
-    ) -> None:
-        """Changes the status only: the indexed version stays."""
+    async def start(self, doc_id: DocumentId, now: datetime) -> None:
+        """Marks it `IN_PROGRESS`; the indexed version stays."""
+        ...
+
+    async def mark_unchanged(self, doc_ids: Sequence[DocumentId], now: datetime) -> None:
+        """Their chunks are current: the outcome is `UNCHANGED`, nothing else changes."""
         ...
 
     async def mark_indexed(
-        self, doc_id: DocumentId, source_version: str, config_hash: str, now: datetime
+        self,
+        doc_id: DocumentId,
+        source_version: str,
+        config_hash: str,
+        outcome: DocumentOutcome,
+        now: datetime,
     ) -> None:
         """Records the version now in the vector store, as `INDEXED`."""
         ...
+
+    async def mark_failed(self, doc_id: DocumentId, reason: str, now: datetime) -> None:
+        """`FAILED`, saying why; the indexed version, if any, stays."""
+        ...
+
+    async def settle(self, job_id: IngestionJobId, reason: str, now: datetime) -> int:
+        """Fails the documents job `job_id` left unfinished. Returns how many."""
+        ...
+
+    async def statistics(self, job_id: IngestionJobId) -> IngestionJobStatistics:
+        """What job `job_id` did with the documents it found."""
+        ...
+
+    async def unseen(
+        self, ds_id: DataSourceId, job_id: IngestionJobId, *, limit: int
+    ) -> list[Document]:
+        """Documents of the data source that job `job_id` did not find."""
+        ...
+
+    async def get_many(self, ds_id: DataSourceId, doc_ids: Sequence[DocumentId]) -> list[Document]:
+        """Those of `doc_ids` that are documents of the data source."""
+        ...
+
+    async def delete(self, doc_id: DocumentId) -> None: ...
 
     async def list(
         self,
