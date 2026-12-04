@@ -6,11 +6,13 @@
 //! migration has been applied and refuses to start otherwise.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use okb_core::{Error, Result};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+use crate::knowledge_bases::KnowledgeBaseRepository;
 use crate::knowledge_bases::postgres::PgKnowledgeBases;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
@@ -49,8 +51,9 @@ impl AppDb {
         &self.pool
     }
 
-    pub fn knowledge_bases(&self) -> PgKnowledgeBases {
-        PgKnowledgeBases::new(self.pool.clone())
+    /// Knowledge bases, stored in this database.
+    pub fn knowledge_bases(&self) -> Arc<dyn KnowledgeBaseRepository> {
+        Arc::new(PgKnowledgeBases::new(self.pool.clone()))
     }
 
     /// Applies the pending migrations. Returns how many were applied.

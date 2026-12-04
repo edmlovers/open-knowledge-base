@@ -19,13 +19,8 @@ utoipa-axum.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-okb-providers.workspace = true
-okb-vector-pgvector.workspace = true
-serde_json.workspace = true
-testcontainers.workspace = true
 tokio.workspace = true
 toml.workspace = true
-tower.workspace = true
 
 [lints]
 workspace = true

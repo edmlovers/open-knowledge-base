@@ -8,7 +8,9 @@ use okb_core::model::{
 use okb_core::vector::{IndexRef, IndexSpec, SearchType};
 use okb_core::{Error, Result};
 
-use super::KnowledgeBaseRepository;
+use chrono::SubsecRound;
+use okb_core::repository::KnowledgeBaseRepository;
+
 use crate::catalog::Catalog;
 use crate::clock::Clock;
 
@@ -91,12 +93,13 @@ impl KnowledgeBases {
         }
 
         let id = KnowledgeBaseId::new();
-        let storage = StorageConfiguration {
+        let mut storage = StorageConfiguration {
             vector_store_id: store_id,
             index_name: request.table_name,
             field_mapping: request.field_mapping,
         };
-        store
+        // Store the canonical name, so two spellings of one table collide.
+        storage.index_name = store
             .store
             .check_index(&IndexSpec {
                 index: IndexRef {
@@ -109,7 +112,9 @@ impl KnowledgeBases {
             .await?;
         check_dimensions(embedder, &model_id, model.dimensions).await?;
 
-        let now = self.clock.now();
+        // The app database keeps microseconds; match it so what create
+        // returns equals what a later get reads.
+        let now = self.clock.now().trunc_subsecs(6);
         let kb = KnowledgeBase {
             id,
             name: request.name,
@@ -218,10 +223,11 @@ mod tests {
             .expect("time")
     }
 
+    /// Noon and some nanoseconds the app database cannot keep.
     struct FixedClock;
     impl Clock for FixedClock {
         fn now(&self) -> DateTime<Utc> {
-            noon()
+            noon() + chrono::Duration::nanoseconds(123_456_789)
         }
     }
 
@@ -234,16 +240,16 @@ mod tests {
         }
     }
 
-    /// Accepts the table `docs` only.
+    /// Accepts the table `docs` only, under its canonical name.
     struct Store(VectorStoreCapabilities);
     #[async_trait]
     impl VectorStore for Store {
         fn capabilities(&self) -> &VectorStoreCapabilities {
             &self.0
         }
-        async fn check_index(&self, spec: &IndexSpec) -> Result<()> {
+        async fn check_index(&self, spec: &IndexSpec) -> Result<String> {
             if spec.index.index_name == "docs" {
-                Ok(())
+                Ok("public.docs".into())
             } else {
                 Err(Error::InvalidInput("no such table".into()))
             }
@@ -344,7 +350,9 @@ mod tests {
         assert_eq!(kb.default_search_type, SearchType::Semantic);
         assert_eq!(kb.embedding.model, "m-small");
         assert_eq!(kb.embedding.dimensions, 8);
-        assert_eq!((kb.created_at, kb.updated_at), (noon(), noon()));
+        assert_eq!(kb.storage.index_name, "public.docs");
+        let micros = noon() + chrono::Duration::microseconds(123_456);
+        assert_eq!((kb.created_at, kb.updated_at), (micros, micros));
         assert_eq!(repository.0.lock().expect("lock").len(), 1);
         assert_eq!(service.get(kb.id).await.expect("get").name, "docs-kb");
     }

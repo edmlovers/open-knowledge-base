@@ -140,7 +140,7 @@ See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, C
 
 Like Bedrock with its own vector stores, Open Knowledge Base never creates or drops tables in your vector database. Each knowledge base uses one table that you create beforehand and name when you create the knowledge base (`table` or `schema.table`). `okb vector-table sql` prints the recommended schema for a model, so a DBA can review it, and `--apply` runs it.
 
-A table needs the four mapped columns (primary key, `vector(n)` sized to the model, `text`, `jsonb` metadata), whose names you choose in the field mapping, plus fixed bookkeeping columns: `document_id`, `data_source_id`, `document_version`, `source_uri` and `text_search`. It also needs an HNSW or IVFFlat index on the vector. Creating a knowledge base checks all of this and explains what is missing.
+A table needs the four mapped columns (primary key, `vector(n)` sized to the model, `text`, `jsonb` metadata), whose names you choose in the field mapping, plus fixed bookkeeping columns: `document_id`, `data_source_id`, `document_version`, `source_uri` and `text_search`. `text_search` must be a `tsvector` generated from the text column, since keyword search reads it. okb ranks by cosine distance, so the vector needs an HNSW or IVFFlat index with `vector_cosine_ops`. Creating a knowledge base checks all of this and explains what is missing. The table is recorded under its full name (`public.docs` for `docs`), and one table serves one knowledge base.
 
 ### Immutable model entries
 
@@ -187,7 +187,7 @@ ui/                     web UI (Vue 3, Naive UI)
 
 Each adapter is its own crate behind a trait in `okb-core`, so a new provider, vector store, data source or parser does not touch the core.
 
-Dependencies point inwards. `okb-core` does no I/O. `okb-control-plane` is split per feature into use cases (`service.rs`), the ports they store through (`repository.rs`) and the adapters around them (`http.rs`, `postgres.rs`). Use cases know neither HTTP nor SQL and are unit-tested with fakes, without Docker. Only `okb-server` decides which adapter implements which port. `crates/okb-control-plane/tests/architecture.rs` checks these rules.
+Dependencies point inwards. `okb-core` does no I/O. `okb-core` also holds the ports, including the repositories the app database implements, so the data plane can read knowledge bases without depending on the control plane. `okb-control-plane` is split per feature into use cases (`service.rs`) and the adapters around them (`http.rs` for REST, `postgres.rs` for the app database). Use cases know neither HTTP nor SQL and are unit-tested with fakes, without Docker; handlers go through use cases, never straight to storage. Only `okb-server` decides which adapter implements which port. `crates/okb-control-plane/tests/architecture.rs` checks these rules.
 
 ## Contributing
 

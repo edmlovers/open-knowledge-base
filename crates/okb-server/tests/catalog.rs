@@ -1,10 +1,9 @@
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-mod common;
-
-use axum::Router;
-use okb_control_plane::{AppDb, router};
+use okb_control_plane::AppDb;
 use okb_core::config::AppConfig;
+use okb_server::router;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -14,9 +13,8 @@ const EXAMPLE: &str = include_str!("../../../okb.example.toml");
 fn app(config: AppConfig) -> Router {
     const UNUSED: &str = "postgres://unused@127.0.0.1:1/unused";
     let db = AppDb::connect_lazy(UNUSED).expect("lazy pool");
-    router(common::control_plane(&config, &db, &|_| {
-        Some(UNUSED.to_owned())
-    }))
+    let env = |_: &str| Some(UNUSED.to_owned());
+    router(okb_server::bootstrap::control_plane(&config, &db, &env).expect("control plane"))
 }
 
 /// Strings from the example config that must never leave the server.
@@ -140,7 +138,7 @@ async fn serves_openapi_document() {
 #[test]
 fn committed_openapi_document_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/openapi.json");
-    let generated = okb_control_plane::openapi()
+    let generated = okb_server::openapi()
         .to_pretty_json()
         .expect("serialize OpenAPI")
         + "\n";
@@ -151,6 +149,6 @@ fn committed_openapi_document_is_current() {
     let committed = std::fs::read_to_string(path).unwrap_or_default();
     assert!(
         committed == generated,
-        "ui/openapi.json is out of date; run `OKB_UPDATE_OPENAPI=1 cargo test -p okb-control-plane --test catalog`"
+        "ui/openapi.json is out of date; run `OKB_UPDATE_OPENAPI=1 cargo test -p okb-server --test catalog`"
     );
 }

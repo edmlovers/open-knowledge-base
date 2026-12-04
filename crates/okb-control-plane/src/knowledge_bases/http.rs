@@ -277,7 +277,7 @@ async fn create_knowledge_base(
     request: Result<Json<CreateKnowledgeBaseRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<KnowledgeBase>), ApiError> {
     let Json(request) = request?;
-    let kb = cp.knowledge_bases.create(request.into()).await?;
+    let kb = cp.knowledge_bases().create(request.into()).await?;
     Ok((StatusCode::CREATED, Json(kb.into())))
 }
 
@@ -293,7 +293,7 @@ async fn list_knowledge_bases(
     State(cp): State<ControlPlane>,
 ) -> Result<Json<KnowledgeBaseList>, ApiError> {
     let items = cp
-        .knowledge_bases
+        .knowledge_bases()
         .list()
         .await?
         .into_iter()
@@ -322,6 +322,6 @@ async fn get_knowledge_base(
     let Ok(Path(id)) = id else {
         return Err(Error::NotFound("knowledge base".into()).into());
     };
-    let kb = cp.knowledge_bases.get(KnowledgeBaseId(id)).await?;
+    let kb = cp.knowledge_bases().get(KnowledgeBaseId(id)).await?;
     Ok(Json(kb.into()))
 }

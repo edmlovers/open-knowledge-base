@@ -9,6 +9,8 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// Words that give away a layer, matched in `use` and code alike.
 const HTTP: [&str; 4] = ["axum", "utoipa", "StatusCode", "crate::http"];
 const SQL: [&str; 3] = ["sqlx", "PgPool", "postgres::"];
+/// HTTP handlers go through the use cases, never straight to storage.
+const STORAGE: [&str; 2] = ["Repository", "AppDb"];
 
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -34,7 +36,7 @@ fn layer(path: &Path) -> &'static str {
         .and_then(Path::file_name)
         .and_then(|n| n.to_str());
     match (name, parent) {
-        ("service.rs" | "repository.rs" | "clock.rs", _) => "core",
+        ("service.rs" | "clock.rs", _) => "core",
         ("postgres.rs", _) => "postgres",
         ("http.rs", _) | (_, Some("http")) => "http",
         _ => "wiring",
@@ -51,7 +53,7 @@ fn layers_only_use_what_they_may() {
         let forbidden: Vec<&str> = match layer(&path) {
             "core" => HTTP.iter().chain(&SQL).copied().collect(),
             "postgres" => HTTP.to_vec(),
-            "http" => SQL.to_vec(),
+            "http" => SQL.iter().chain(&STORAGE).copied().collect(),
             _ => Vec::new(),
         };
         for word in forbidden {

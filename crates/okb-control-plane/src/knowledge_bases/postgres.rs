@@ -9,17 +9,17 @@ use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{Row, error::ErrorKind};
 use uuid::Uuid;
 
-use super::KnowledgeBaseRepository;
 use crate::postgres::storage_error;
+use okb_core::repository::KnowledgeBaseRepository;
 
 /// The `knowledge_bases` table.
 #[derive(Clone, Debug)]
-pub struct PgKnowledgeBases {
+pub(crate) struct PgKnowledgeBases {
     pool: PgPool,
 }
 
 impl PgKnowledgeBases {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn new(pool: PgPool) -> Self {
         Self { pool }
     }
 }

@@ -37,6 +37,10 @@ pub const SYSTEM_COLUMNS: [(&str, &str); 5] = [
 /// which Postgres also reads as a `uuid` (the type Bedrock's tables use).
 const PRIMARY_KEY_TYPES: [&str; 3] = ["text", "character varying", "uuid"];
 
+/// okb ranks chunks by cosine distance (`<=>`), so the vector index must be
+/// built with this operator class or searches cannot use it.
+pub const DISTANCE_OPS: &str = "vector_cosine_ops";
+
 /// What the pgvector adapter supports: hybrid search and every filter operator.
 pub fn capabilities() -> VectorStoreCapabilities {
     VectorStoreCapabilities {
@@ -61,9 +65,6 @@ pub fn create_table_sql(
         quote(&fields.text_field),
         quote(&fields.metadata_field),
     );
-    // Index names live in the table's schema and must be unique there.
-    let base = table.rsplit('.').next().unwrap_or(table);
-    let index = |suffix: &str| quote(&truncate_identifier(&format!("{base}_{suffix}")));
     Ok(vec![
         "CREATE EXTENSION IF NOT EXISTS vector".to_owned(),
         format!(
@@ -79,24 +80,18 @@ pub fn create_table_sql(
                 text_search tsvector GENERATED ALWAYS AS (to_tsvector('simple', {text})) STORED\n\
             )"
         ),
-        format!(
-            "CREATE INDEX {} ON {t} USING hnsw ({vector} vector_cosine_ops)",
-            index("vector_idx")
-        ),
-        format!(
-            "CREATE INDEX {} ON {t} USING gin (text_search)",
-            index("text_idx")
-        ),
-        format!(
-            "CREATE INDEX {} ON {t} (data_source_id, document_id)",
-            index("document_idx")
-        ),
+        // Unnamed: Postgres picks a free name in the table's schema.
+        format!("CREATE INDEX ON {t} USING hnsw ({vector} {DISTANCE_OPS})"),
+        format!("CREATE INDEX ON {t} USING gin (text_search)"),
+        format!("CREATE INDEX ON {t} (data_source_id, document_id)"),
     ])
 }
 
 pub struct PgVectorStore {
     pool: PgPool,
     capabilities: VectorStoreCapabilities,
+    /// The store's catalog id, for the commands error messages suggest.
+    store_id: Option<String>,
 }
 
 impl PgVectorStore {
@@ -104,7 +99,16 @@ impl PgVectorStore {
         Self {
             pool,
             capabilities: capabilities(),
+            store_id: None,
         }
+    }
+
+    /// Names the store as the config does, so error messages can suggest
+    /// commands that pick it.
+    #[must_use]
+    pub fn with_store_id(mut self, id: impl Into<String>) -> Self {
+        self.store_id = Some(id.into());
+        self
     }
 
     /// Connects on first use, so the server starts while the store is down.
@@ -114,6 +118,38 @@ impl PgVectorStore {
             .connect_lazy(url)
             .map_err(storage_error)?;
         Ok(Self::new(pool))
+    }
+
+    /// The `okb` command that creates a table for this spec.
+    fn create_command(&self, spec: &IndexSpec) -> String {
+        let mut command = format!(
+            "okb vector-table sql --table {} --dimensions {}",
+            spec.index.index_name, spec.dimensions
+        );
+        if let Some(id) = &self.store_id {
+            command += &format!(" --store {id}");
+        }
+        let fields = &spec.index.field_mapping;
+        let default = FieldMapping::default();
+        for (flag, value, default) in [
+            (
+                "primary-key-field",
+                &fields.primary_key_field,
+                &default.primary_key_field,
+            ),
+            ("vector-field", &fields.vector_field, &default.vector_field),
+            ("text-field", &fields.text_field, &default.text_field),
+            (
+                "metadata-field",
+                &fields.metadata_field,
+                &default.metadata_field,
+            ),
+        ] {
+            if value != default {
+                command += &format!(" --{flag} {value}");
+            }
+        }
+        command
     }
 
     /// Runs [`create_table_sql`] in one transaction. For the CLI's `--apply`;
@@ -141,11 +177,32 @@ impl VectorStore for PgVectorStore {
         &self.capabilities
     }
 
-    async fn check_index(&self, spec: &IndexSpec) -> Result<()> {
-        let table = spec.index.index_name.as_str();
+    async fn check_index(&self, spec: &IndexSpec) -> Result<String> {
         let fields = &spec.index.field_mapping;
-        check_names(table, fields)?;
+        check_names(&spec.index.index_name, fields)?;
         check_dimensions(spec.dimensions)?;
+
+        // Resolve the name as Postgres does (search_path included), so
+        // `docs` and `public.docs` are recognised as one table.
+        let resolved: Option<(String, String)> = sqlx::query_as(
+            "SELECT n.nspname::text, c.relname::text
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.oid = to_regclass($1) AND c.relkind IN ('r', 'p')",
+        )
+        .bind(&spec.index.index_name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        let Some((schema, name)) = resolved else {
+            return Err(Error::InvalidInput(format!(
+                "table {} does not exist in the vector store; create it first, for \
+                 example with `{}`",
+                spec.index.index_name,
+                self.create_command(spec)
+            )));
+        };
+        let table = format!("{schema}.{name}");
+        let table = table.as_str();
 
         let columns: Vec<(String, String)> = sqlx::query_as(
             "SELECT attname::text, format_type(atttypid, atttypmod)
@@ -156,13 +213,6 @@ impl VectorStore for PgVectorStore {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_error)?;
-        if columns.is_empty() {
-            return Err(Error::InvalidInput(format!(
-                "table {table} does not exist in the vector store; create it first, for \
-                 example with `okb vector-table sql --table {table} --dimensions {}`",
-                spec.dimensions
-            )));
-        }
         check_columns(table, fields, spec.dimensions, &columns)?;
 
         let primary_key: Option<String> = sqlx::query_scalar(
@@ -182,29 +232,60 @@ impl VectorStore for PgVectorStore {
             )));
         }
 
-        // Without an approximate index every search scans the whole table.
+        // Keyword search reads text_search; if nothing fills it, hybrid
+        // searches silently match nothing.
+        let text_search_generated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_attribute g
+                JOIN pg_attrdef e ON e.adrelid = g.attrelid AND e.adnum = g.attnum
+                JOIN pg_attribute t ON t.attrelid = g.attrelid
+                -- The generation expression depends on each column it reads.
+                JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid
+                    AND d.refclassid = 'pg_class'::regclass
+                    AND d.refobjid = t.attrelid AND d.refobjsubid = t.attnum
+                WHERE g.attrelid = to_regclass($1) AND g.attname = 'text_search'
+                  AND g.attgenerated = 's' AND t.attname = $2)",
+        )
+        .bind(table)
+        .bind(&fields.text_field)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        if !text_search_generated {
+            return Err(Error::InvalidInput(format!(
+                "table {table}: text_search must be generated from {text}, for example \
+                 text_search tsvector GENERATED ALWAYS AS (to_tsvector('simple', {text})) STORED",
+                text = fields.text_field
+            )));
+        }
+
+        // Without an approximate index on the distance okb uses, every
+        // search scans the whole table.
         let vector_indexed: bool = sqlx::query_scalar(
             "SELECT EXISTS (
                 SELECT 1 FROM pg_index i
                 JOIN pg_class c ON c.oid = i.indexrelid
                 JOIN pg_am am ON am.oid = c.relam
+                JOIN pg_opclass op ON op.oid = i.indclass[0]
                 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
                 WHERE i.indrelid = to_regclass($1) AND a.attname = $2
-                  AND am.amname IN ('hnsw', 'ivfflat'))",
+                  AND am.amname IN ('hnsw', 'ivfflat') AND op.opcname = $3)",
         )
         .bind(table)
         .bind(&fields.vector_field)
+        .bind(DISTANCE_OPS)
         .fetch_one(&self.pool)
         .await
         .map_err(storage_error)?;
         if !vector_indexed {
             return Err(Error::InvalidInput(format!(
-                "table {table} has no HNSW or IVFFlat index on {}; create one, for example \
-                 CREATE INDEX ON {table} USING hnsw ({} vector_cosine_ops)",
-                fields.vector_field, fields.vector_field
+                "table {table} has no HNSW or IVFFlat index on {vector} with {DISTANCE_OPS} \
+                 (okb searches by cosine distance); create one, for example \
+                 CREATE INDEX ON {table} USING hnsw ({vector} {DISTANCE_OPS})",
+                vector = fields.vector_field
             )));
         }
-        Ok(())
+        Ok(table.to_owned())
     }
 
     // Writing and reading chunks arrive with ingestion and Retrieve.
@@ -341,12 +422,6 @@ fn check_identifier(name: &str) -> Result<()> {
     }
 }
 
-/// Postgres cuts identifiers at 63 bytes; do it ourselves so the printed SQL
-/// says what is created. Names are ASCII, checked by [`check_identifier`].
-fn truncate_identifier(name: &str) -> String {
-    name.chars().take(63).collect()
-}
-
 fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
@@ -387,7 +462,7 @@ mod tests {
             "\"vec\" vector(768) NOT NULL",
             "\"meta\" jsonb",
             "to_tsvector('simple', \"body\")",
-            "CREATE INDEX \"docs_vector_idx\" ON \"kb\".\"docs\" USING hnsw (\"vec\" vector_cosine_ops)",
+            "CREATE INDEX ON \"kb\".\"docs\" USING hnsw (\"vec\" vector_cosine_ops)",
         ] {
             assert!(sql.contains(part), "missing {part:?} in\n{sql}");
         }

@@ -131,7 +131,11 @@ pub trait VectorStore: Send + Sync {
     /// size, mapped fields, the columns okb needs, a vector index). okb never
     /// creates or drops indexes itself: users create them beforehand, as with
     /// Bedrock's own vector stores.
-    async fn check_index(&self, spec: &IndexSpec) -> Result<()>;
+    ///
+    /// Returns the index's canonical name (for pgvector, `schema.table`):
+    /// two spellings of one index give the same name, so it is what a
+    /// knowledge base stores.
+    async fn check_index(&self, spec: &IndexSpec) -> Result<String>;
 
     /// Inserts or replaces chunks by id. Must be idempotent.
     async fn upsert(&self, index: &IndexRef, chunks: &[ChunkRecord]) -> Result<()>;

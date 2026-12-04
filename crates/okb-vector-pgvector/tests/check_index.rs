@@ -67,7 +67,11 @@ async fn accepts_the_table_okb_recommends() {
     let store = PgVectorStore::new(pool.clone());
 
     store.create_table(&spec("docs", 8)).await.expect("create");
-    store.check_index(&spec("docs", 8)).await.expect("check");
+    // Every spelling of the table gives one canonical name.
+    for name in ["docs", "public.docs"] {
+        let canonical = store.check_index(&spec(name, 8)).await.expect("check");
+        assert_eq!(canonical, "public.docs");
+    }
 
     // In another schema, with its own column names.
     exec(&pool, "CREATE SCHEMA kb").await;
@@ -79,7 +83,23 @@ async fn accepts_the_table_okb_recommends() {
         metadata_field: "meta".into(),
     };
     store.create_table(&s).await.expect("create in schema");
-    store.check_index(&s).await.expect("check in schema");
+    assert_eq!(
+        store.check_index(&s).await.expect("check in schema"),
+        "kb.docs"
+    );
+
+    // Long names sharing a prefix get distinct index names.
+    let long = "a".repeat(60);
+    for suffix in ["_one", "_two"] {
+        let name = format!("{long}{suffix}")
+            .chars()
+            .skip(4)
+            .collect::<String>();
+        store
+            .create_table(&spec(&name, 8))
+            .await
+            .expect("long name");
+    }
 
     // Creating it again fails instead of silently doing nothing.
     assert!(store.create_table(&spec("docs", 8)).await.is_err());
@@ -94,12 +114,12 @@ async fn accepts_a_bedrock_style_uuid_primary_key_and_ivfflat() {
         "CREATE TABLE bedrock_kb (
             id uuid PRIMARY KEY, embedding vector(8), chunks text, metadata jsonb,
             document_id uuid, data_source_id uuid, document_version text, source_uri text,
-            text_search tsvector)",
+            text_search tsvector GENERATED ALWAYS AS (to_tsvector('english', chunks)) STORED)",
     )
     .await;
     exec(
         &pool,
-        "CREATE INDEX ON bedrock_kb USING ivfflat (embedding vector_l2_ops)",
+        "CREATE INDEX ON bedrock_kb USING ivfflat (embedding vector_cosine_ops)",
     )
     .await;
     let mut s = spec("bedrock_kb", 8);
@@ -117,7 +137,17 @@ async fn explains_what_is_wrong_with_a_table() {
 
     let m = invalid(store.check_index(&spec("missing", 8)).await.unwrap_err());
     assert!(
-        m.contains("does not exist") && m.contains("okb vector-table sql"),
+        m.contains("does not exist")
+            && m.contains("`okb vector-table sql --table missing --dimensions 8`"),
+        "{m}"
+    );
+    // The suggested command picks the same store and columns.
+    let named = PgVectorStore::new(pool.clone()).with_store_id("main");
+    let mut s = spec("missing", 8);
+    s.index.field_mapping.text_field = "body".into();
+    let m = invalid(named.check_index(&s).await.unwrap_err());
+    assert!(
+        m.contains("--table missing --dimensions 8 --store main --text-field body`"),
         "{m}"
     );
     let m = invalid(
@@ -147,9 +177,44 @@ async fn explains_what_is_wrong_with_a_table() {
     let m = invalid(store.check_index(&spec("bare", 8)).await.unwrap_err());
     assert!(m.contains("primary key"), "{m}");
     exec(&pool, "ALTER TABLE bare ADD PRIMARY KEY (id)").await;
-    exec(&pool, "DROP INDEX bare_vector_idx").await;
+    exec(&pool, "DROP INDEX bare_embedding_idx").await;
     let m = invalid(store.check_index(&spec("bare", 8)).await.unwrap_err());
     assert!(m.contains("HNSW"), "{m}");
+
+    // An index on another distance does not count: cosine searches skip it.
+    exec(
+        &pool,
+        "CREATE INDEX ON bare USING hnsw (embedding vector_l2_ops)",
+    )
+    .await;
+    let m = invalid(store.check_index(&spec("bare", 8)).await.unwrap_err());
+    assert!(m.contains("vector_cosine_ops"), "{m}");
+    exec(
+        &pool,
+        "CREATE INDEX ON bare USING hnsw (embedding vector_cosine_ops)",
+    )
+    .await;
+    store
+        .check_index(&spec("bare", 8))
+        .await
+        .expect("cosine index");
+
+    // A plain tsvector column is never filled, so keyword search finds nothing.
+    exec(&pool, "ALTER TABLE bare DROP COLUMN text_search").await;
+    exec(&pool, "ALTER TABLE bare ADD COLUMN text_search tsvector").await;
+    let m = invalid(store.check_index(&spec("bare", 8)).await.unwrap_err());
+    assert!(m.contains("text_search must be generated from text"), "{m}");
+
+    // Generated, but from another column.
+    exec(&pool, "ALTER TABLE bare DROP COLUMN text_search").await;
+    exec(
+        &pool,
+        "ALTER TABLE bare ADD COLUMN text_search tsvector \
+         GENERATED ALWAYS AS (to_tsvector('simple', source_uri)) STORED",
+    )
+    .await;
+    let m = invalid(store.check_index(&spec("bare", 8)).await.unwrap_err());
+    assert!(m.contains("text_search must be generated from text"), "{m}");
 }
 
 #[tokio::test]

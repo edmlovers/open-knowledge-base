@@ -4,10 +4,9 @@
 //! (`okb vector-table sql` prints the recommended schema) and names it at
 //! creation. The embedding model and the storage are fixed from then on.
 
-pub mod http;
-pub mod postgres;
-mod repository;
+pub(crate) mod http;
+pub(crate) mod postgres;
 mod service;
 
-pub use repository::KnowledgeBaseRepository;
+pub use okb_core::repository::KnowledgeBaseRepository;
 pub use service::{CreateKnowledgeBase, KnowledgeBases};

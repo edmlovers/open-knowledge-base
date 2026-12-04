@@ -9,25 +9,24 @@
 //! One module per feature, each split by layer:
 //!
 //! ```text
-//! <feature>/service.rs     use cases: the rules, written against ports only
-//! <feature>/repository.rs  the port the service stores through
-//! <feature>/postgres.rs    the port implemented on the app database
-//! <feature>/http.rs        REST handlers and their JSON shapes
+//! <feature>/service.rs   use cases: the rules, written against ports only
+//! <feature>/postgres.rs  a port from okb-core implemented on the app database
+//! <feature>/http.rs      REST handlers and their JSON shapes
 //! ```
 //!
-//! Dependencies point inwards: `http` and `postgres` call the service and
-//! the port, never each other, and the service knows neither HTTP nor SQL.
-//! Domain types and the adapter ports (embedding providers, vector stores)
-//! come from `okb-core`. `tests/architecture.rs` enforces the rule.
+//! Dependencies point inwards: `http` calls the use cases, never storage;
+//! `postgres` only implements its port; the service knows neither HTTP nor
+//! SQL. The ports and domain types come from `okb-core`, so the data plane
+//! can share them. `tests/architecture.rs` enforces the rule.
 //!
 //! Nothing here builds adapters from the config: the process that runs the
 //! control plane (`okb-server`) does, and hands them in.
 
 pub mod catalog;
 pub mod clock;
-pub mod http;
+mod http;
 pub mod knowledge_bases;
-pub mod postgres;
+mod postgres;
 
 use std::sync::Arc;
 
@@ -42,8 +41,8 @@ pub use crate::postgres::AppDb;
 /// HTTP handlers share one.
 #[derive(Clone)]
 pub struct ControlPlane {
-    pub catalog: Arc<Catalog>,
-    pub knowledge_bases: KnowledgeBases,
+    catalog: Arc<Catalog>,
+    knowledge_bases: KnowledgeBases,
 }
 
 impl ControlPlane {
@@ -57,5 +56,13 @@ impl ControlPlane {
             knowledge_bases: KnowledgeBases::new(catalog.clone(), knowledge_bases, clock),
             catalog,
         }
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn knowledge_bases(&self) -> &KnowledgeBases {
+        &self.knowledge_bases
     }
 }

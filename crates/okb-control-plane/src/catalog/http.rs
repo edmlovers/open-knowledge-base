@@ -80,7 +80,7 @@ pub struct VectorStoreList {
     responses((status = OK, description = "The declared embedding models", body = EmbeddingModelList))
 )]
 async fn list_embedding_models(State(cp): State<ControlPlane>) -> Json<EmbeddingModelList> {
-    Json(embedding_models(&cp.catalog))
+    Json(embedding_models(cp.catalog()))
 }
 
 /// Lists the rerank models a retrieval can use.
@@ -92,7 +92,7 @@ async fn list_embedding_models(State(cp): State<ControlPlane>) -> Json<Embedding
     responses((status = OK, description = "The declared rerank models", body = RerankModelList))
 )]
 async fn list_rerank_models(State(cp): State<ControlPlane>) -> Json<RerankModelList> {
-    Json(rerank_models(&cp.catalog))
+    Json(rerank_models(cp.catalog()))
 }
 
 /// Lists the vector stores a knowledge base can live in.
@@ -104,7 +104,7 @@ async fn list_rerank_models(State(cp): State<ControlPlane>) -> Json<RerankModelL
     responses((status = OK, description = "The declared vector stores", body = VectorStoreList))
 )]
 async fn list_vector_stores(State(cp): State<ControlPlane>) -> Json<VectorStoreList> {
-    Json(vector_stores(&cp.catalog))
+    Json(vector_stores(cp.catalog()))
 }
 
 fn embedding_models(catalog: &Catalog) -> EmbeddingModelList {

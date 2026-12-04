@@ -1,8 +1,6 @@
 //! Knowledge base endpoints against a real Postgres + pgvector (testcontainers)
 //! and a stub OpenAI-compatible embedding server.
 
-mod common;
-
 use std::time::Duration;
 
 use okb_core::ids::KnowledgeBaseId;
@@ -14,9 +12,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use okb_control_plane::knowledge_bases::KnowledgeBaseRepository;
-use okb_control_plane::{AppDb, router};
+use okb_control_plane::AppDb;
 use okb_core::config::AppConfig;
+use okb_server::router;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -136,7 +134,8 @@ async fn harness(migrate: bool) -> Harness {
     .expect("config");
     let vector_url = url("okb_vectors");
     let env = move |name: &str| (name == "VECTOR_DATABASE_URL").then(|| vector_url.clone());
-    let control_plane = common::control_plane(&config, &db, &env);
+    let control_plane =
+        okb_server::bootstrap::control_plane(&config, &db, &env).expect("control plane");
     Harness {
         _container: container,
         app: router(control_plane),
@@ -364,8 +363,12 @@ async fn reports_conflicts_provider_failures_and_missing_knowledge_bases() {
     h.create_table("docs", 8, FieldMapping::default()).await;
     h.create_table("other", 8, FieldMapping::default()).await;
 
-    let (status, _) = h.create(request("docs", "small", "docs")).await;
+    let (status, body) = h.create(request("docs", "small", "docs")).await;
     assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        body["storageConfiguration"]["tableName"], "public.docs",
+        "the table is stored under its canonical name"
+    );
     let (status, body) = h.create(request("docs", "small", "other")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let (status, body) = h.create(request("again", "small", "docs")).await;
@@ -373,6 +376,12 @@ async fn reports_conflicts_provider_failures_and_missing_knowledge_bases() {
         status,
         StatusCode::CONFLICT,
         "one table per knowledge base: {body}"
+    );
+    let (status, body) = h.create(request("again", "small", "public.docs")).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "another spelling of the same table: {body}"
     );
 
     let (status, body) = h.create(request("other", "overloaded", "other")).await;

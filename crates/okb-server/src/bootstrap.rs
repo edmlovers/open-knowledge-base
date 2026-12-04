@@ -26,7 +26,7 @@ pub fn control_plane(config: &AppConfig, db: &AppDb, env: Env<'_>) -> Result<Con
     let catalog = Catalog::new(config, embedders, vector_stores(config, env)?)?;
     Ok(ControlPlane::new(
         catalog,
-        Arc::new(db.knowledge_bases()),
+        db.knowledge_bases(),
         Arc::new(SystemClock),
     ))
 }
@@ -75,7 +75,7 @@ pub fn pgvector_store(config: &AppConfig, id: &str, env: Env<'_>) -> Result<PgVe
             "vector store {id:?}: environment variable {url_env} is not set"
         ))
     })?;
-    PgVectorStore::connect_lazy(&url)
+    Ok(PgVectorStore::connect_lazy(&url)?.with_store_id(id))
 }
 
 fn required(env: Env<'_>, name: &str) -> Option<String> {
