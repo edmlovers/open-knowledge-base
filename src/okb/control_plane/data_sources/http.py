@@ -10,7 +10,7 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
 from okb.control_plane.data_sources.service import DataSourceService, DataSourceSettings
@@ -205,12 +205,13 @@ async def update_data_source(
     _ONE,
     operation_id="deleteDataSource",
     summary="Deletes a data source.",
-    description="Removes the data source with its sync jobs and document list. Its chunks "
-    "stay in the vector store for now, whatever its `dataDeletionPolicy`. Refused while "
+    description="Marks the data source `DELETING` and deletes it in the background: its "
+    "chunks in the vector store (unless its `dataDeletionPolicy` is `RETAIN`), then the data "
+    "source with its sync jobs and document list. Poll it: it is gone once deleted, or "
+    "`DELETE_UNSUCCESSFUL` if the deletion failed, which a new delete retries. Refused while "
     "a sync runs.",
-    status_code=HTTPStatus.NO_CONTENT,
-    response_class=Response,
-    response_description="The data source is gone",
+    status_code=HTTPStatus.ACCEPTED,
+    response_description="The data source, `DELETING`",
     responses=error_responses(
         (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
         (HTTPStatus.CONFLICT, "The data source is being synced"),
@@ -218,5 +219,5 @@ async def update_data_source(
 )
 async def delete_data_source(
     kb_id: KnowledgeBaseIdParam, ds_id: DataSourceIdParam, service: Service
-) -> None:
-    await service.delete(kb_id, ds_id)
+) -> DataSource:
+    return DataSource.of(await service.delete(kb_id, ds_id))

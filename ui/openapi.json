@@ -405,7 +405,7 @@
           "data-sources"
         ],
         "summary": "Deletes a data source.",
-        "description": "Removes the data source with its sync jobs and document list. Its chunks stay in the vector store for now, whatever its `dataDeletionPolicy`. Refused while a sync runs.",
+        "description": "Marks the data source `DELETING` and deletes it in the background: its chunks in the vector store (unless its `dataDeletionPolicy` is `RETAIN`), then the data source with its sync jobs and document list. Poll it: it is gone once deleted, or `DELETE_UNSUCCESSFUL` if the deletion failed, which a new delete retries. Refused while a sync runs.",
         "operationId": "deleteDataSource",
         "parameters": [
           {
@@ -432,8 +432,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "The data source is gone"
+          "202": {
+            "description": "The data source, `DELETING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSource"
+                }
+              }
+            }
           },
           "404": {
             "description": "No such knowledge base or data source",

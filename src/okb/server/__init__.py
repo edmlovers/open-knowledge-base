@@ -156,7 +156,11 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     jobs = PgIngestionJobs(app_db.pool)
     s3 = S3Access.from_config(config, env)
     app.state.data_sources = DataSourceService(
-        knowledge_bases=knowledge_bases, repository=data_sources, jobs=jobs, source_access=s3
+        knowledge_bases=knowledge_bases,
+        repository=data_sources,
+        jobs=jobs,
+        runner=sync_workflows,
+        source_access=s3,
     )
     sync_deps = SyncDeps(
         knowledge_bases=knowledge_bases,

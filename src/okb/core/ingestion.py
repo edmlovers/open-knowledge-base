@@ -1,8 +1,9 @@
-"""How the control plane hands a sync job to the ingestion pipeline."""
+"""How the control plane hands background work to the ingestion pipeline:
+sync jobs, and deleting a data source."""
 
 from typing import Protocol
 
-from okb.core.model import IngestionJob
+from okb.core.model import DataSource, IngestionJob
 
 
 class IngestionRunner(Protocol):
@@ -14,4 +15,11 @@ class IngestionRunner(Protocol):
     async def stop(self, job: IngestionJob) -> None:
         """Stops a job already stored as `STOPPING`: it starts no new work,
         finishes the documents in progress, then ends as `STOPPED`."""
+        ...
+
+    async def delete_data_source(self, ds: DataSource) -> None:
+        """Deletes a data source already stored as `DELETING`, in the
+        background: its chunks (unless its policy retains them), then its
+        record with its documents and jobs. On failure it is left
+        `DELETE_UNSUCCESSFUL`."""
         ...

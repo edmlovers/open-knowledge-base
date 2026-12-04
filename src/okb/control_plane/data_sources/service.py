@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
+from okb.core.ingestion import IngestionRunner
 from okb.core.model import (
     DataDeletionPolicy,
     DataSource,
@@ -58,12 +59,14 @@ class DataSourceService:
         knowledge_bases: KnowledgeBaseRepository,
         repository: DataSourceRepository,
         jobs: RunningJobs,
+        runner: IngestionRunner,
         source_access: SourceAccess,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._knowledge_bases = knowledge_bases
         self._repository = repository
         self._jobs = jobs
+        self._runner = runner
         self._source_access = source_access
         self._clock = clock
 
@@ -114,6 +117,11 @@ class DataSourceService:
                 "create a new data source with the new configuration, then delete this one"
             )
         if settings.configuration != current.configuration:
+            if await self._jobs.running(ds_id) is not None:
+                # The sync lists one location and would fetch from the other.
+                raise ConflictError(
+                    f"data source {ds_id} is being synced; stop the sync before moving it"
+                )
             await self._source_access.check(settings.configuration)
         updated = current.model_copy(update={**_fields(settings), "updated_at": self._clock()})
         if not await self._repository.update(updated):
@@ -121,20 +129,26 @@ class DataSourceService:
         log.info("data source %s updated", ds_id)
         return updated
 
-    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
-        """Removes the record, with its jobs and documents. The data source's
-        chunks stay in the vector store whatever its `dataDeletionPolicy`, until
-        deletion honours it.
+    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource:
+        """Marks it `DELETING` and deletes it in the background: its chunks
+        (unless its `dataDeletionPolicy` is `RETAIN`), then the record with its
+        jobs and documents. Deleting one being deleted changes nothing; one
+        left `DELETE_UNSUCCESSFUL` is deleted again.
 
-        Refused while a sync runs: its documents in progress would leave chunks
-        behind that no document owns."""
+        Refused while a sync of it runs, atomically: a sync cannot start in
+        between either."""
         await self._knowledge_base(kb_id)
-        running = await self._jobs.running(ds_id)
-        if running is not None and running.knowledge_base_id == kb_id:
-            raise ConflictError(f"data source {ds_id} is being synced; stop the sync first")
-        if not await self._repository.delete(kb_id, ds_id):
-            raise NotFoundError(f"data source {ds_id}")
-        log.info("data source %s deleted from knowledge base %s", ds_id, kb_id)
+        ds, started = await self._repository.begin_delete(kb_id, ds_id, self._clock())
+        if started:
+            try:
+                await self._runner.delete_data_source(ds)
+            except BaseException:
+                await self._repository.set_status(
+                    ds_id, DataSourceStatus.DELETE_UNSUCCESSFUL, self._clock()
+                )
+                raise
+            log.info("data source %s of knowledge base %s: deleting", ds_id, kb_id)
+        return ds
 
     async def _knowledge_base(self, kb_id: KnowledgeBaseId) -> KnowledgeBaseStatus:
         kb = await self._knowledge_bases.get(kb_id)

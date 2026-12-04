@@ -160,6 +160,18 @@ class PgDocuments:
         )
         return [_from_row(row) for row in rows]
 
+    async def pending(
+        self, job_id: IngestionJobId, *, after: DocumentId | None, limit: int
+    ) -> list[Document]:
+        rows = await fetch_all(
+            self._pool,
+            f"SELECT {_COLUMNS} FROM documents"  # noqa: S608 (constant columns)
+            " WHERE last_job_id = %s AND last_outcome IS NULL"
+            " AND (%s::uuid IS NULL OR id > %s) ORDER BY id LIMIT %s",
+            (job_id, after, after, limit),
+        )
+        return [_from_row(row) for row in rows]
+
     async def get_many(self, ds_id: DataSourceId, doc_ids: Sequence[DocumentId]) -> list[Document]:
         rows = await fetch_all(
             self._pool,

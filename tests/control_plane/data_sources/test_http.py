@@ -1,6 +1,7 @@
 """The data source API end to end: a real app database, a real S3 server (AWS
 Emulator) and a stub embedding server for creating the knowledge base."""
 
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -124,9 +125,20 @@ def test_creates_lists_gets_updates_and_deletes(
     assert client.get(one).json() == updated
 
     res = client.delete(one)
-    assert (res.status_code, res.content) == (204, b"")
-    assert client.get(one).status_code == 404
+    assert res.status_code == 202, res.text
+    assert res.json()["status"] == "DELETING"
+    wait_gone(client, one)
     assert client.get(sources).json() == {"items": []}
+
+
+def wait_gone(client: TestClient, url: str) -> None:
+    """Waits for a data source's deletion to end."""
+    deadline = time.monotonic() + 30
+    while (res := client.get(url)).status_code == 200:
+        assert res.json()["status"] == "DELETING", res.text
+        assert time.monotonic() < deadline, "still deleting"
+        time.sleep(0.1)
+    assert res.status_code == 404, res.text
 
 
 @pytest.mark.parametrize(

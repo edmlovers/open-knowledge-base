@@ -12,6 +12,7 @@ from typing import Protocol
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.model import (
     DataSource,
+    DataSourceStatus,
     Document,
     DocumentOutcome,
     IngestionJob,
@@ -46,6 +47,10 @@ class DataSourceRepository(Protocol):
         base is gone."""
         ...
 
+    async def list_deleting(self) -> list[DataSource]:
+        """Every data source being deleted, of every knowledge base."""
+        ...
+
     async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
         """Oldest first."""
         ...
@@ -58,8 +63,22 @@ class DataSourceRepository(Protocol):
         taken or the new location overlaps another data source's."""
         ...
 
+    async def begin_delete(
+        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, now: datetime
+    ) -> tuple[DataSource, bool]:
+        """Marks it `DELETING`, atomically with the check that no sync of it
+        runs: a sync cannot start in between. Returns it, and whether it was not
+        `DELETING` already. Fails with `NotFoundError` if it is gone, and
+        `ConflictError` if a sync of it runs."""
+        ...
+
+    async def set_status(
+        self, ds_id: DataSourceId, status: DataSourceStatus, now: datetime
+    ) -> None: ...
+
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:
-        """Returns whether it existed."""
+        """Removes the record with its jobs and documents. Returns whether it
+        existed."""
         ...
 
 
@@ -68,7 +87,8 @@ class IngestionJobRepository(Protocol):
 
     async def insert(self, job: IngestionJob) -> None:
         """Fails with `ConflictError` if a job of the data source is still
-        running, and `NotFoundError` if the data source is gone."""
+        running or the data source is being deleted, and `NotFoundError` if the
+        data source is gone."""
         ...
 
     async def list_running(self) -> list[IngestionJob]:
@@ -157,6 +177,13 @@ class DocumentRepository(Protocol):
         self, ds_id: DataSourceId, job_id: IngestionJobId, *, limit: int
     ) -> list[Document]:
         """Documents of the data source that job `job_id` did not find."""
+        ...
+
+    async def pending(
+        self, job_id: IngestionJobId, *, after: DocumentId | None, limit: int
+    ) -> list[Document]:
+        """Documents job `job_id` found and has not settled yet (no outcome):
+        those to index. By id, starting after `after`."""
         ...
 
     async def get_many(self, ds_id: DataSourceId, doc_ids: Sequence[DocumentId]) -> list[Document]:

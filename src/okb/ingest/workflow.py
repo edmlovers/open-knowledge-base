@@ -1,36 +1,44 @@
-"""Sync jobs as DBOS workflows.
+"""Sync jobs and data source deletions as DBOS workflows.
 
-A job is three levels of workflows, so that no workflow's history grows with
-the size of the bucket and documents are indexed in parallel:
+The data source is the source of truth: after a sync, the vector store holds
+chunks of exactly the documents the source has and okb could index. A sync
+runs in three phases, so that what left the source leaves the vector store
+before the slow work of embedding:
 
     sync (one per job, its id is the job id)
-      list a page of the source, start `index_page` for it (a few at a time)
-      once every page is done: delete the documents the job did not find,
-      then the chunks that match no document's indexed version
-    index_page (one per listing page)
-      track the page's documents in one go; the unchanged ones are done
-      enqueue `index_document` for each of the others on the documents queue
+      1. scan: list the source page by page and track each page's documents in
+         one go; unchanged ones are done, unsupported or too large ones fail
+      2. delete: the documents the scan did not find, then every chunk that is
+         not of an indexed document's current version (failed documents,
+         crashes)
+      3. index: start `index_batch` for each batch of the documents left (a
+         few at a time)
+    index_batch (one per batch of documents to index)
+      enqueue `index_document` for each document on the documents queue
     index_document (one per new, modified or failed document)
       if modified: delete its chunks; then fetch, parse, chunk, embed, upsert;
-      commit as indexed
+      commit as indexed. If it fails, it is left with no chunks.
 
-Every step is idempotent: chunk ids derive from the document, its version and
-the configuration, and a document is committed only after its chunks are
-written, so a retried or resumed step rewrites the same rows. A modified
-document's old chunks are deleted before it is indexed again, so its chunks
-are never of two versions. Job statistics are counted from the documents
-table, so they are exact after any retry.
+No workflow's history grows with the number of documents but `sync`'s, by two
+steps per thousand. Every step is idempotent: chunk ids derive from the
+document, its version and the configuration, and a document is committed only
+after its chunks are written, so a retried or resumed step rewrites the same
+rows. Job statistics are counted from the documents table, so they are exact
+after any retry.
 
 If the server stops, DBOS resumes the workflows at its next start from their
 last completed step; if it was upgraded in between, the job fails instead
-(see `reconcile`). Stopping a job cancels its queued documents; documents
-being indexed are finished.
+(see `reconcile`). Stopping a job ends the scan, skips the deletions and
+cancels the queued documents; documents being indexed are finished.
+
+Deleting a data source is a workflow too: its chunks (unless its policy is
+`RETAIN`), then its record with its documents and jobs.
 """
 
 import logging
 import uuid
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -50,8 +58,11 @@ from okb.core.embedding import EmbeddingProvider
 from okb.core.errors import ConfigError, InternalError, NotFoundError, OkbError, ParseError
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.model import (
+    DataDeletionPolicy,
     DataSource,
+    DataSourceStatus,
     DocumentOutcome,
+    DocumentStatus,
     IngestionJob,
     IngestionJobStatus,
     KnowledgeBase,
@@ -63,8 +74,8 @@ from okb.core.repository import (
     IngestionJobRepository,
     KnowledgeBaseRepository,
 )
-from okb.core.source import DocumentSources, ListPage, SourceObject, check_size
-from okb.core.vector import DeleteDocument, IndexRef, VectorStore
+from okb.core.source import DocumentSources, SourceObject, check_size
+from okb.core.vector import DeleteDataSource, DeleteDocument, IndexRef, VectorStore
 from okb.ingest import pipeline
 from okb.ingest.chunking import chunker_for
 from okb.ingest.pipeline import DocumentRef, DocumentVersion
@@ -78,14 +89,14 @@ DOCUMENT_QUEUE = "okb-documents"
 """Where documents wait to be indexed. Its concurrency, per server, is the
 config's `ingestion.concurrent_documents`."""
 
-PAGES_IN_FLIGHT = 2
-"""Listing pages a job works on at once: enough to keep the queue fed."""
+BATCHES_IN_FLIGHT = 2
+"""Batches of documents a job indexes at once: enough to keep the queue fed."""
 
 DOCUMENT_TIMEOUT = timedelta(minutes=30)
 """How long indexing one document may take, from when it leaves the queue."""
 
 BATCH = 500
-"""Documents per step when deleting removed documents and stale chunks."""
+"""Documents per step when deleting, and per `index_batch`."""
 
 RESUMABLE = frozenset({WorkflowStatusString.PENDING.value, WorkflowStatusString.ENQUEUED.value})
 """DBOS statuses of a workflow that DBOS still runs or resumes."""
@@ -117,7 +128,7 @@ class JobRef:
 
     @property
     def children(self) -> str:
-        """The prefix of the ids of the job's page and document workflows."""
+        """The prefix of the ids of the job's batch and document workflows."""
         return f"{self.job_id}:"
 
 
@@ -139,12 +150,20 @@ class Plan:
 
 
 @dataclass(frozen=True, slots=True)
-class Task:
-    """A document of a page that needs indexing."""
+class Scanned:
+    """What scanning one listing page found."""
 
-    position: int
-    """In the page."""
+    next_cursor: str | None
+    stopping: bool = False
+    """The job was no longer in progress: the page was not listed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """A document to index."""
+
     document_id: DocumentId
+    uri: str
     outcome: DocumentOutcome
     """`NEW` or `MODIFIED`, once indexed."""
 
@@ -180,9 +199,14 @@ def unsupported(uri: str) -> str:
     return f"unsupported format: {kind} cannot be parsed yet"
 
 
+def _deletion_prefix(ds_id: DataSourceId) -> str:
+    return f"delete:{ds_id}:"
+
+
 @DBOS.dbos_class()
 class SyncWorkflows(DBOSConfiguredInstance):
-    """The `IngestionRunner`: runs sync jobs as DBOS workflows.
+    """The `IngestionRunner`: runs sync jobs and data source deletions as DBOS
+    workflows.
 
     DBOS is one per process and finds the instance of a resumed workflow by
     name, so there is one instance too, `sync_workflows`. The server binds
@@ -222,18 +246,28 @@ class SyncWorkflows(DBOSConfiguredInstance):
 
     async def stop(self, job: IngestionJob) -> None:
         """Cancels the job's queued documents. The job, already `STOPPING`,
-        starts no new page and ends once its documents in progress are done."""
+        lists, deletes and starts nothing more, and ends once its documents in
+        progress are done."""
         await _cancel(f"{job.id}:", status=WorkflowStatusString.ENQUEUED.value)
 
-    async def reconcile(self) -> None:
-        """Fails the jobs left running that DBOS will not finish, so they do not
-        block their data source forever. Run once DBOS is launched: the jobs
-        DBOS resumes are left alone.
+    async def delete_data_source(self, ds: DataSource) -> None:
+        with SetWorkflowID(f"{_deletion_prefix(ds.id)}{uuid.uuid4()}"):
+            await DBOS.start_workflow_async(
+                self.remove_data_source, str(ds.knowledge_base_id), str(ds.id)
+            )
 
-        A job is left over when the server stopped before queuing it, when its
+    async def reconcile(self) -> None:
+        """Ends the work left over that DBOS will not finish. Run once DBOS is
+        launched: the workflows DBOS resumes are left alone.
+
+        A job is failed, so that it does not block its data source forever:
+        it is left over when the server stopped before queuing it, when its
         workflow ended without saving the job's status (the app database was
         unreachable), or when the server was upgraded mid-job: DBOS resumes
         only the workflows of the code version that started them.
+
+        A data source left `DELETING` is deleted again: the deletion is
+        idempotent, and the user asked for it.
         """
         for job in await self._deps.jobs.list_running():
             workflow = await DBOS.get_workflow_status_async(str(job.id))
@@ -250,6 +284,18 @@ class SyncWorkflows(DBOSConfiguredInstance):
             await _cancel(f"{job.id}:")
             ref = JobRef(job.knowledge_base_id, job.data_source_id, job.id)
             await self._finish(ref, IngestionJobStatus.FAILED, [why], deleted=0)
+        for ds in await self._deps.data_sources.list_deleting():
+            running = await DBOS.list_workflows_async(
+                workflow_id_prefix=_deletion_prefix(ds.id),
+                status=sorted(RESUMABLE),
+                app_version=DBOS.application_version,
+                load_input=False,
+                load_output=False,
+            )
+            if not running:
+                await _cancel(_deletion_prefix(ds.id))
+                log.warning("data source %s: deleting it again", ds.id)
+                await self.delete_data_source(ds)
 
     # ----------------------------------------------------------- workflows --
 
@@ -270,67 +316,68 @@ class SyncWorkflows(DBOSConfiguredInstance):
 
     async def _sync(self, job: JobRef) -> None:
         plan = await self.begin(job)
-        if plan is None:  # stopped before it began, or deleted with its data source
+        if plan is None:  # stopped before it began
             if await self.status(job) is IngestionJobStatus.STOPPING:
                 await self.finish(job, IngestionJobStatus.STOPPED, [], 0)
             return
-        failure = await self._index_pages(job, plan)
-        if failure is not None:
-            await self.finish(job, IngestionJobStatus.FAILED, [failure], 0)
-        elif await self.status(job) is not IngestionJobStatus.IN_PROGRESS:
-            await self.finish(job, IngestionJobStatus.STOPPED, [], 0)  # or deleted: no-op
-        else:
-            # Only now is every document of the source known to be tracked.
-            deleted = 0
-            while removed := await self.remove_missing(job):
-                deleted += removed
-            after: DocumentId | None = None
-            while (after := await self.remove_stale_chunks(job, after)) is not None:
-                pass
-            await self.finish(job, IngestionJobStatus.COMPLETE, [], deleted)
-
-    async def _index_pages(self, job: JobRef, plan: Plan) -> str | None:
-        """Lists the source and indexes it page by page, until the last page or
-        a stop. Returns why listing failed, if it did; the pages started are
-        finished all the same."""
-        pages: deque[WorkflowHandleAsync[None]] = deque()
+        # 1. Scan. Only a complete listing says which documents are gone.
         cursor: str | None = None
-        failure: str | None = None
+        while True:
+            try:
+                scanned = await self.scan_page(job, plan, cursor)
+            except Exception as e:  # noqa: BLE001 (the source cannot be listed)
+                await self.finish(job, IngestionJobStatus.FAILED, [reason(e)], 0)
+                return
+            if scanned.stopping:
+                await self.finish(job, IngestionJobStatus.STOPPED, [], 0)
+                return
+            if (cursor := scanned.next_cursor) is None:
+                break
+        # 2. Delete what the source no longer has, before indexing anything.
+        deleted = 0
+        while removed := await self.remove_missing(job):
+            deleted += removed
+        if removed is None:  # stopping
+            await self.finish(job, IngestionJobStatus.STOPPED, [], deleted)
+            return
+        after: DocumentId | None = None
+        while (after := await self.remove_stale_chunks(job, after)) is not None:
+            pass
+        # 3. Index. A stop ends it early; `finish` then records `STOPPED`.
+        await self._index(job)
+        await self.finish(job, IngestionJobStatus.COMPLETE, [], deleted)
+
+    async def _index(self, job: JobRef) -> None:
+        """Indexes the documents the scan left, a batch at a time, until the
+        last one or a stop."""
+        batches: deque[WorkflowHandleAsync[None]] = deque()
+        after: DocumentId | None = None
         more = True
         number = 0
-        while more or pages:
-            if not (more and len(pages) < PAGES_IN_FLIGHT):
-                await pages.popleft().get_result()
+        while more or batches:
+            if not (more and len(batches) < BATCHES_IN_FLIGHT):
+                await batches.popleft().get_result()
                 continue
-            more = False
-            if await self.status(job) is not IngestionJobStatus.IN_PROGRESS:
-                continue  # stopping, or deleted
-            try:
-                page = await self.list_page(plan, cursor)
-            except Exception as e:  # noqa: BLE001 (reported once the pages started are done)
-                failure = reason(e)
+            tasks = await self.next_tasks(job, after)
+            more = len(tasks) == BATCH
+            if not tasks:
                 continue
             with SetWorkflowID(f"{job.children}{number}"):
-                pages.append(
-                    await DBOS.start_workflow_async(self.index_page, job, number, page.objects)
-                )
+                batches.append(await DBOS.start_workflow_async(self.index_batch, job, tasks))
             number += 1
-            cursor = page.next_cursor
-            more = cursor is not None
-        return failure
+            after = tasks[-1].document_id
 
     @DBOS.workflow()
-    async def index_page(self, job: JobRef, number: int, objects: list[SourceObject]) -> None:
-        tasks = await self.track_page(job, objects)
+    async def index_batch(self, job: JobRef, tasks: list[Task]) -> None:
         handles: list[WorkflowHandleAsync[None]] = []
         for task in tasks:
             with (
-                SetWorkflowID(f"{job.children}{number}:{task.position}"),
+                SetWorkflowID(f"{job.children}{task.document_id}"),
                 SetWorkflowTimeout(DOCUMENT_TIMEOUT.total_seconds()),
             ):
                 handles.append(
                     await DBOS.enqueue_workflow_async(
-                        DOCUMENT_QUEUE, self.index_document, job, objects[task.position], task
+                        DOCUMENT_QUEUE, self.index_document, job, task
                     )
                 )
         for handle in handles:
@@ -342,7 +389,7 @@ class SyncWorkflows(DBOSConfiguredInstance):
                 log.exception("indexing a document of job %s failed", job.job_id)
 
     @DBOS.workflow()
-    async def index_document(self, job: JobRef, obj: SourceObject, task: Task) -> None:
+    async def index_document(self, job: JobRef, task: Task) -> None:
         if await self.status(job) is not IngestionJobStatus.IN_PROGRESS:
             # Enqueued after the stop cancelled the queue: `finish` settles it.
             return
@@ -352,10 +399,26 @@ class SyncWorkflows(DBOSConfiguredInstance):
                 # The old version goes first: a document never has chunks of
                 # two versions. Searches miss it until it is indexed again.
                 await self.clear_document(job, task.document_id)
-            version = await self.index(job, task.document_id, obj)
+            version = await self.index(job, task)
             await self.commit(task.document_id, version, task.outcome)
         except Exception as e:  # noqa: BLE001 (the document fails, the job carries on)
             await self.fail_document(task.document_id, reason(e))
+            try:
+                # A failed document has no chunks, not even some of a version
+                # written before the failure.
+                await self.clear_document(job, task.document_id)
+            except Exception as cleared:  # noqa: BLE001 (the next sync deletes them)
+                log.warning("cannot delete the chunks of %s: %s", task.uri, reason(cleared))
+
+    @DBOS.workflow()
+    async def remove_data_source(self, kb_id: str, ds_id: str) -> None:
+        kb, ds = KnowledgeBaseId(uuid.UUID(kb_id)), DataSourceId(uuid.UUID(ds_id))
+        try:
+            await self.delete_chunks(kb, ds)
+            await self.delete_record(kb, ds)
+        except Exception as e:  # noqa: BLE001 (the user can delete it again)
+            log.warning("cannot delete data source %s: %s", ds, reason(e))
+            await self.deletion_failed(ds)
 
     # --------------------------------------------------------------- steps --
 
@@ -394,27 +457,28 @@ class SyncWorkflows(DBOSConfiguredInstance):
         return None if stored is None else stored.status
 
     @DBOS.step(**_RETRIES)
-    async def list_page(self, plan: Plan, cursor: str | None) -> ListPage:
-        async with self._deps.sources.open(plan.data_source.configuration) as source:
-            return await source.list(cursor)
-
-    @DBOS.step(**_RETRIES)
-    async def track_page(self, job: JobRef, objects: Sequence[SourceObject]) -> list[Task]:
-        """Records that the job found these documents. Settles those it need
-        not index: unchanged ones, and those it cannot (unsupported format,
-        too large). Returns the others."""
+    async def scan_page(self, job: JobRef, plan: Plan, cursor: str | None) -> Scanned:
+        """Lists one page of the source and records that the job found its
+        documents. Settles those it need not index: unchanged ones, and those
+        it cannot (unsupported format, too large)."""
         d = self._deps
-        if not objects:
-            return []
-        plan = await self._plan(job)
+        if await self._stopping(job):
+            return Scanned(next_cursor=None, stopping=True)
+        async with d.sources.open(plan.data_source.configuration) as source:
+            page = await source.list(cursor)
+        if not page.objects:
+            return Scanned(page.next_cursor)
         now = d.clock()
         tracked = await d.documents.track_many(
-            plan.knowledge_base.id, plan.data_source.id, [o.uri for o in objects], job.job_id, now
+            plan.knowledge_base.id,
+            plan.data_source.id,
+            [o.uri for o in page.objects],
+            job.job_id,
+            now,
         )
         by_uri = {doc.uri: doc for doc in tracked}
-        tasks: list[Task] = []
         unchanged: list[DocumentId] = []
-        for position, obj in enumerate(objects):
+        for obj in page.objects:
             doc = by_uri[obj.uri]
             recipe = self._recipe(plan.data_source, obj.uri)
             if isinstance(recipe, str):
@@ -427,38 +491,95 @@ class SyncWorkflows(DBOSConfiguredInstance):
                 continue
             if doc.is_current(obj.version, recipe[2]):
                 unchanged.append(doc.id)
-                continue
-            outcome = (
-                DocumentOutcome.NEW if doc.source_version is None else DocumentOutcome.MODIFIED
-            )
-            tasks.append(Task(position, doc.id, outcome))
         await d.documents.mark_unchanged(unchanged, now)
-        return tasks
+        return Scanned(page.next_cursor)
+
+    @DBOS.step(**_RETRIES)
+    async def remove_missing(self, job: JobRef) -> int | None:
+        """Deletes up to `BATCH` documents the job did not find in the source,
+        chunks first. Returns how many; `None` if the job is stopping."""
+        d = self._deps
+        if await self._stopping(job):
+            return None
+        plan = await self._plan(job)
+        gone = await d.documents.unseen(job.data_source_id, job.job_id, limit=BATCH)
+        store = self._store(plan)
+        for doc in gone:
+            await store.delete(plan.index, DeleteDocument(document_id=doc.id, keep_version=None))
+            await d.documents.delete(doc.id)
+        return len(gone)
+
+    @DBOS.step(**_RETRIES)
+    async def remove_stale_chunks(self, job: JobRef, after: DocumentId | None) -> DocumentId | None:
+        """Deletes the chunks of up to `BATCH` documents, by id after `after`,
+        that are not of an indexed document's current version: those of failed
+        documents, and those a crash left behind. Returns where the next batch
+        starts, `None` after the last."""
+        d = self._deps
+        plan = await self._plan(job)
+        store = self._store(plan)
+        stored = await store.document_versions(
+            plan.index, job.data_source_id, after=after, limit=BATCH
+        )
+        versions: dict[DocumentId, set[str]] = {}
+        for v in stored:
+            versions.setdefault(v.document_id, set()).add(v.document_version)
+        docs = {
+            doc.id: doc for doc in await d.documents.get_many(job.data_source_id, list(versions))
+        }
+        for doc_id, found in versions.items():
+            doc = docs.get(doc_id)
+            indexed = doc is not None and doc.status is DocumentStatus.INDEXED
+            keep = doc.stored_version if doc is not None and indexed else None
+            if found - {keep}:
+                deleted = await store.delete(
+                    plan.index, DeleteDocument(document_id=doc_id, keep_version=keep)
+                )
+                log.info("deleted %d stale chunks of document %s", deleted, doc_id)
+        return list(versions)[-1] if len(versions) == BATCH else None
+
+    @DBOS.step(**_RETRIES)
+    async def next_tasks(self, job: JobRef, after: DocumentId | None) -> list[Task]:
+        """The next `BATCH` documents to index, by id after `after`; none if
+        the job is stopping."""
+        d = self._deps
+        if await self._stopping(job):
+            return []
+        docs = await d.documents.pending(job.job_id, after=after, limit=BATCH)
+        return [
+            Task(
+                doc.id,
+                doc.uri,
+                DocumentOutcome.NEW if doc.source_version is None else DocumentOutcome.MODIFIED,
+            )
+            for doc in docs
+        ]
 
     @DBOS.step(**_RETRIES)
     async def start_document(self, doc_id: DocumentId) -> None:
         await self._deps.documents.start(doc_id, self._deps.clock())
 
     @DBOS.step(**_RETRIES)
-    async def index(self, job: JobRef, doc_id: DocumentId, obj: SourceObject) -> DocumentVersion:
+    async def index(self, job: JobRef, task: Task) -> DocumentVersion:
         """Fetch, parse, chunk, embed and upsert: the new version's chunks are in
-        the store, next to the old version's."""
+        the store."""
         d = self._deps
         plan = await self._plan(job)
         kb, ds = plan.knowledge_base, plan.data_source
-        recipe = self._recipe(ds, obj.uri)
-        if isinstance(recipe, str):  # the data source changed since the page was tracked
+        recipe = self._recipe(ds, task.uri)
+        if isinstance(recipe, str):  # the server's parsers changed since the scan
             raise ParseError(recipe)
         parser, chunker, config_hash = recipe
         async with d.sources.open(ds.configuration) as source:
-            fetched = await pipeline.fetch(source, obj)
+            # The size was checked when listed; the source checks it again.
+            fetched = await pipeline.fetch(source, SourceObject(task.uri, version="", size=0))
         version = DocumentVersion(fetched.version, config_hash)
         parsed = await pipeline.parse(parser, fetched)
         chunks = await pipeline.chunk(chunker, parsed)
         vectors = await pipeline.embed(
             d.embedders[kb.embedding.model_id], chunks, kb.embedding.dimensions
         )
-        ref = DocumentRef(kb.id, ds.id, doc_id, obj.uri)
+        ref = DocumentRef(kb.id, ds.id, task.document_id, task.uri)
         await pipeline.upsert(
             self._store(plan), plan.index, pipeline.records(ref, version, chunks, vectors)
         )
@@ -485,59 +606,50 @@ class SyncWorkflows(DBOSConfiguredInstance):
         await self._deps.documents.mark_failed(doc_id, why, self._deps.clock())
 
     @DBOS.step(**_RETRIES)
-    async def remove_missing(self, job: JobRef) -> int:
-        """Deletes up to `BATCH` documents the job did not find in the source,
-        chunks first. Returns how many."""
-        d = self._deps
-        plan = await self._plan(job)
-        gone = await d.documents.unseen(job.data_source_id, job.job_id, limit=BATCH)
-        store = self._store(plan)
-        for doc in gone:
-            await store.delete(plan.index, DeleteDocument(document_id=doc.id, keep_version=None))
-            await d.documents.delete(doc.id)
-        return len(gone)
-
-    @DBOS.step(**_RETRIES)
-    async def remove_stale_chunks(self, job: JobRef, after: DocumentId | None) -> DocumentId | None:
-        """Deletes the chunks of up to `BATCH` documents, by id after `after`,
-        that match no document's indexed version: left by a crash between
-        writing a version and committing it, or by a failed deletion. Returns
-        where the next batch starts, `None` after the last."""
-        d = self._deps
-        plan = await self._plan(job)
-        store = self._store(plan)
-        stored = await store.document_versions(
-            plan.index, job.data_source_id, after=after, limit=BATCH
-        )
-        versions: dict[DocumentId, set[str]] = {}
-        for v in stored:
-            versions.setdefault(v.document_id, set()).add(v.document_version)
-        docs = {
-            doc.id: doc for doc in await d.documents.get_many(job.data_source_id, list(versions))
-        }
-        for doc_id, found in versions.items():
-            doc = docs.get(doc_id)
-            keep = None if doc is None else doc.stored_version
-            if found - {keep}:
-                deleted = await store.delete(
-                    plan.index, DeleteDocument(document_id=doc_id, keep_version=keep)
-                )
-                log.info("deleted %d stale chunks of document %s", deleted, doc_id)
-        return list(versions)[-1] if len(versions) == BATCH else None
-
-    @DBOS.step(**_RETRIES)
     async def finish(
         self, job: JobRef, status: IngestionJobStatus, reasons: list[str], deleted: int
     ) -> None:
         await self._finish(job, status, reasons, deleted=deleted)
 
+    @DBOS.step(**_RETRIES)
+    async def delete_chunks(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
+        """Deletes the data source's chunks, unless its policy keeps them."""
+        d = self._deps
+        kb = await d.knowledge_bases.get(kb_id)
+        ds = await d.data_sources.get(kb_id, ds_id)
+        if kb is None or ds is None or ds.data_deletion_policy is DataDeletionPolicy.RETAIN:
+            return
+        plan = Plan(knowledge_base=kb, data_source=ds)
+        store = d.vector_stores.get(kb.storage.vector_store_id)
+        if store is None:
+            raise ConfigError(f"vector store {kb.storage.vector_store_id!r} is not configured")
+        deleted = await store.delete(plan.index, DeleteDataSource(data_source_id=ds_id))
+        log.info("deleted %d chunks of data source %s", deleted, ds_id)
+
+    @DBOS.step(**_RETRIES)
+    async def delete_record(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
+        await self._deps.data_sources.delete(kb_id, ds_id)
+        log.info("data source %s deleted from knowledge base %s", ds_id, kb_id)
+
+    @DBOS.step(**_RETRIES)
+    async def deletion_failed(self, ds_id: DataSourceId) -> None:
+        d = self._deps
+        await d.data_sources.set_status(ds_id, DataSourceStatus.DELETE_UNSUCCESSFUL, d.clock())
+
     # ------------------------------------------------------------- helpers --
+
+    async def _stopping(self, job: JobRef) -> bool:
+        """Inside a step: whether the job is no longer in progress."""
+        d = self._deps
+        stored = await d.jobs.get(job.knowledge_base_id, job.data_source_id, job.job_id)
+        return stored is None or stored.status is not IngestionJobStatus.IN_PROGRESS
 
     async def _finish(
         self, job: JobRef, status: IngestionJobStatus, reasons: list[str], *, deleted: int
     ) -> None:
         """Ends the job: fails the documents it left unfinished, counts what it
-        did, saves its final status."""
+        did, saves its final status. A job asked to stop ends `STOPPED`, even
+        if it got to the end."""
         d = self._deps
         now = d.clock()
         await d.documents.settle(job.job_id, UNFINISHED, now)
@@ -545,6 +657,8 @@ class SyncWorkflows(DBOSConfiguredInstance):
         stored = await d.jobs.get(job.knowledge_base_id, job.data_source_id, job.job_id)
         if stored is None:  # deleted with its data source
             return
+        if status is IngestionJobStatus.COMPLETE and stored.status is IngestionJobStatus.STOPPING:
+            status = IngestionJobStatus.STOPPED
         await d.jobs.update(
             stored.model_copy(
                 update={

@@ -115,6 +115,9 @@ class Runner:
             raise StorageError("app database: down", retryable=True)
         self.started.append(job)
 
+    async def delete_data_source(self, ds: DataSource) -> None:
+        raise NotImplementedError
+
 
 AVAILABLE = data_source(KB.id, DataSourceStatus.AVAILABLE)
 DELETING = data_source(KB.id, DataSourceStatus.DELETING)

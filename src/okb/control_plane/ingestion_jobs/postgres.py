@@ -11,7 +11,12 @@ from psycopg_pool import AsyncConnectionPool
 from okb.control_plane.app_db import connection, fetch_all
 from okb.core.errors import ConflictError, InternalError, NotFoundError
 from okb.core.ids import DataSourceId, IngestionJobId, KnowledgeBaseId
-from okb.core.model import IngestionJob, IngestionJobStatistics, IngestionJobStatus
+from okb.core.model import (
+    DataSourceStatus,
+    IngestionJob,
+    IngestionJobStatistics,
+    IngestionJobStatus,
+)
 
 RUNNING = (IngestionJobStatus.STARTING, IngestionJobStatus.IN_PROGRESS, IngestionJobStatus.STOPPING)
 """As the index `ingestion_jobs_one_running` has them."""
@@ -30,6 +35,16 @@ class PgIngestionJobs:
 
     async def insert(self, job: IngestionJob) -> None:
         async with connection(self._pool) as conn:
+            # Shared lock: a deletion (`begin_delete`) cannot mark the data
+            # source DELETING until this job is stored, and then sees it.
+            cursor = await conn.execute(
+                "SELECT status FROM data_sources WHERE id = %s FOR SHARE", (job.data_source_id,)
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise NotFoundError(f"data source {job.data_source_id}")
+            if row[0] != DataSourceStatus.AVAILABLE.value:
+                raise ConflictError(f"data source {job.data_source_id} is being deleted")
             try:
                 await conn.execute(
                     f"INSERT INTO ingestion_jobs ({_COLUMNS})"  # noqa: S608 (constant columns)

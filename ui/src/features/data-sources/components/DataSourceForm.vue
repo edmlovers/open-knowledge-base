@@ -245,7 +245,7 @@ function submit() {
     <NCard title="Data deletion policy" class="section">
       <NRadioGroup v-model:value="dataDeletionPolicy">
         <NSpace vertical>
-          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it (from a later release)</NRadio>
+          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it</NRadio>
           <NRadio value="RETAIN">Retain: keep its chunks in the vector store</NRadio>
         </NSpace>
       </NRadioGroup>

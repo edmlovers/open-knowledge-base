@@ -53,7 +53,7 @@ function chunking(ds: DataSource): string {
 
 function confirmDelete(ds: DataSource) {
   remove.mutate(ds.dataSourceId, {
-    onSuccess: () => message.success(`Deleted ${ds.name}`),
+    onSuccess: () => message.success(`Deleting ${ds.name}`),
     onError: (e) => message.error(e.message),
   })
 }
@@ -110,11 +110,19 @@ const columns = computed<DataTableColumns<DataSource>>(() => [
             trigger: () =>
               h(
                 NButton,
-                { size: 'small', type: 'error', ghost: true, loading: remove.isPending.value && remove.variables.value === ds.dataSourceId },
+                {
+                  size: 'small',
+                  type: 'error',
+                  ghost: true,
+                  disabled: ds.status === 'DELETING',
+                  loading: remove.isPending.value && remove.variables.value === ds.dataSourceId,
+                },
                 () => 'Delete',
               ),
             default: () =>
-              `Delete ${ds.name}? Its sync jobs and document list go too; its chunks stay in the vector store for now.`,
+              ds.dataDeletionPolicy === 'RETAIN'
+                ? `Delete ${ds.name}? Its sync jobs and document list go too; its chunks stay in the vector store (Retain policy).`
+                : `Delete ${ds.name}? Its chunks are removed from the vector store, with its sync jobs and document list.`,
           },
         ),
       ]),

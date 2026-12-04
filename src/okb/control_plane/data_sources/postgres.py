@@ -1,9 +1,10 @@
 """`DataSourceRepository` on the app database."""
 
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
@@ -23,6 +24,9 @@ _COLUMNS = (
     " data_source_configuration, vector_ingestion_configuration, data_deletion_policy,"
     " created_at, updated_at"
 )
+
+_SYNCING = ("STARTING", "IN_PROGRESS", "STOPPING")
+"""Ingestion job statuses of a sync not ended yet."""
 
 _PREFIX = "coalesce(data_source_configuration #>> '{s3Configuration,inclusionPrefixes,0}', '')"
 
@@ -65,6 +69,15 @@ class PgDataSources:
             ),
         )
 
+    async def list_deleting(self) -> list[DataSource]:
+        rows = await fetch_all(
+            self._pool,
+            f"SELECT {_COLUMNS} FROM data_sources"  # noqa: S608 (constant columns)
+            " WHERE status = %s ORDER BY updated_at",
+            (DataSourceStatus.DELETING.value,),
+        )
+        return [_from_row(row) for row in rows]
+
     async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
         rows = await fetch_all(
             self._pool,
@@ -102,6 +115,47 @@ class PgDataSources:
                 ds.id,
             ),
         )
+
+    async def begin_delete(
+        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, now: datetime
+    ) -> tuple[DataSource, bool]:
+        async with connection(self._pool) as conn:
+            # Exclusive lock: a sync being stored (`PgIngestionJobs.insert`)
+            # finishes first and is seen below; one stored later sees DELETING.
+            cursor = conn.cursor(row_factory=dict_row)
+            await cursor.execute(
+                f"SELECT {_COLUMNS} FROM data_sources"  # noqa: S608 (constant columns)
+                " WHERE knowledge_base_id = %s AND id = %s FOR UPDATE",
+                (kb_id, ds_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise NotFoundError(f"data source {ds_id}")
+            current = _from_row(row)
+            if current.status is DataSourceStatus.DELETING:
+                return current, False
+            await cursor.execute(
+                "SELECT 1 FROM ingestion_jobs WHERE data_source_id = %s AND status = ANY(%s)",
+                (ds_id, list(_SYNCING)),
+            )
+            if await cursor.fetchone():
+                raise ConflictError(f"data source {ds_id} is being synced; stop the sync first")
+            await cursor.execute(
+                "UPDATE data_sources SET status = %s, updated_at = %s WHERE id = %s",
+                (DataSourceStatus.DELETING.value, now, ds_id),
+            )
+        return current.model_copy(
+            update={"status": DataSourceStatus.DELETING, "updated_at": now}
+        ), True
+
+    async def set_status(
+        self, ds_id: DataSourceId, status: DataSourceStatus, now: datetime
+    ) -> None:
+        async with connection(self._pool) as conn:
+            await conn.execute(
+                "UPDATE data_sources SET status = %s, updated_at = %s WHERE id = %s",
+                (status.value, now, ds_id),
+            )
 
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:
         async with connection(self._pool) as conn:

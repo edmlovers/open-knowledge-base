@@ -16,9 +16,11 @@ from fastapi.testclient import TestClient
 from okb.config import AppConfig
 from okb.core.ids import DataSourceId, IngestionJobId, KnowledgeBaseId
 from okb.core.model import IngestionJob, IngestionJobStatus
+from okb.ingest import pipeline
 from okb.ingest.workflow import sync_workflows
 from okb.server import create_app, migrate
 from tests.conftest import S3Server, StubEmbedder
+from tests.control_plane.data_sources.test_http import wait_gone
 from tests.control_plane.knowledge_bases.test_http import TOML, create_table
 
 GUIDE = """# Guide
@@ -244,6 +246,64 @@ def counts(job: dict[str, Any]) -> dict[str, int]:
         "deleted": s["numberOfDocumentsDeleted"],
         "failed": s["numberOfDocumentsFailed"],
     }
+
+
+def test_a_document_grown_too_large_loses_its_chunks(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    put({"docs/a.txt": "short"})
+    assert counts(sync(client, data_source))["new"] == 1
+    monkeypatch.setattr(pipeline, "MAX_DOCUMENT_BYTES", 10)
+    put({"docs/a.txt": "now longer than ten bytes"})
+    job = sync(client, data_source)
+    assert counts(job) == {"scanned": 1, "new": 0, "modified": 0, "deleted": 0, "failed": 1}
+    assert documents(client, data_source)["a.txt"][0] == "FAILED"
+    assert chunks(env) == {}  # the source is the truth: not indexed, not searchable
+
+
+@pytest.mark.parametrize(("policy", "kept"), [("DELETE", []), ("RETAIN", ["a.txt"])])
+def test_deleting_a_data_source_deletes_its_chunks_unless_retained(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+    policy: str,
+    kept: list[str],
+) -> None:
+    put({"docs/a.txt": "a"})
+    sync(client, data_source)
+    configured = client.get(data_source).json()
+    res = client.put(
+        data_source,
+        json={k: configured[k] for k in ["name", "dataSourceConfiguration"]}
+        | {"dataDeletionPolicy": policy},
+    )
+    assert res.status_code == 200, res.text
+    res = client.delete(data_source)
+    assert (res.status_code, res.json()["status"]) == (202, "DELETING")
+    wait_gone(client, data_source)
+    assert sorted(chunks(env)) == kept
+
+
+def test_a_deletion_left_over_runs_again_at_the_next_start(
+    new_app: Callable[[], FastAPI],
+    env: dict[str, str],
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+) -> None:
+    put({"docs/a.txt": "a"})
+    sync(client, data_source)
+    client.__exit__(None, None, None)
+    with psycopg.connect(env["APP_DATABASE_URL"]) as conn:  # its workflow never started
+        conn.execute("UPDATE data_sources SET status = 'DELETING'")
+    with TestClient(new_app()) as restarted:
+        wait_gone(restarted, data_source)
+    assert chunks(env) == {}
 
 
 def test_a_job_fails_when_the_bucket_cannot_be_listed(
@@ -506,8 +566,9 @@ def test_a_stopped_job_finishes_its_documents_in_progress(
     modified = counts(job)["modified"]
     assert 0 < modified < 12  # the documents in progress, not those queued
     assert len(stub_embedder.requests) - embedded == modified
-    # A stopped job deletes nothing: it may not have seen every document.
-    assert "gone.txt" in documents(client, data_source)
+    # Deletions come before indexing: the removed file was gone before the stop.
+    assert counts(job)["deleted"] == 1
+    assert "gone.txt" not in documents(client, data_source)
     res = client.post(f"{one}/stop")
     assert res.status_code == 409
     assert "only a running job can be stopped" in res.json()["message"]
@@ -518,7 +579,7 @@ def test_a_stopped_job_finishes_its_documents_in_progress(
         "scanned": 12,
         "new": 0,
         "modified": 12 - modified,
-        "deleted": 1,
+        "deleted": 0,
         "failed": 0,
     }
     assert all(status == ("INDEXED", None) for status in documents(client, data_source).values())
@@ -563,7 +624,8 @@ def test_a_job_fails_when_its_vector_table_is_gone(
     assert job["status"] == "FAILED"
     [why] = job["failureReasons"]
     assert "docs" in why
-    status, reason = documents(client, data_source)["a.txt"]
-    assert status == "FAILED"
-    assert reason is not None
-    assert "docs" in reason
+    # The deletions found it gone, before any document was indexed.
+    assert documents(client, data_source)["a.txt"] == (
+        "FAILED",
+        "the sync ended before this document was indexed",
+    )
