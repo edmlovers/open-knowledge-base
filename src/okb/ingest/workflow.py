@@ -11,12 +11,15 @@ the size of the bucket and documents are indexed in parallel:
       track the page's documents in one go; the unchanged ones are done
       enqueue `index_document` for each of the others on the documents queue
     index_document (one per new, modified or failed document)
-      fetch, parse, chunk, embed, upsert; commit as indexed; delete old chunks
+      if modified: delete its chunks; then fetch, parse, chunk, embed, upsert;
+      commit as indexed
 
 Every step is idempotent: chunk ids derive from the document, its version and
 the configuration, and a document is committed only after its chunks are
-written, so a retried or resumed step rewrites the same rows. Job statistics
-are counted from the documents table, so they are exact after any retry.
+written, so a retried or resumed step rewrites the same rows. A modified
+document's old chunks are deleted before it is indexed again, so its chunks
+are never of two versions. Job statistics are counted from the documents
+table, so they are exact after any retry.
 
 If the server stops, DBOS resumes the workflows at its next start from their
 last completed step; if it was upgraded in between, the job fails instead
@@ -345,17 +348,14 @@ class SyncWorkflows(DBOSConfiguredInstance):
             return
         try:
             await self.start_document(task.document_id)
+            if task.outcome is DocumentOutcome.MODIFIED:
+                # The old version goes first: a document never has chunks of
+                # two versions. Searches miss it until it is indexed again.
+                await self.clear_document(job, task.document_id)
             version = await self.index(job, task.document_id, obj)
             await self.commit(task.document_id, version, task.outcome)
         except Exception as e:  # noqa: BLE001 (the document fails, the job carries on)
             await self.fail_document(task.document_id, reason(e))
-            return
-        try:
-            await self.delete_old_versions(job, task.document_id, version)
-        except Exception as e:  # noqa: BLE001 (indexed all the same)
-            # The job's last steps remove them; until then searches may return
-            # the old chunks too.
-            log.warning("cannot delete old chunks of %s: %s", obj.uri, reason(e))
 
     # --------------------------------------------------------------- steps --
 
@@ -473,11 +473,12 @@ class SyncWorkflows(DBOSConfiguredInstance):
         )
 
     @DBOS.step(**_RETRIES)
-    async def delete_old_versions(
-        self, job: JobRef, doc_id: DocumentId, version: DocumentVersion
-    ) -> int:
+    async def clear_document(self, job: JobRef, doc_id: DocumentId) -> int:
+        """Deletes every chunk of the document."""
         plan = await self._plan(job)
-        return await pipeline.delete_old_versions(self._store(plan), plan.index, doc_id, version)
+        return await self._store(plan).delete(
+            plan.index, DeleteDocument(document_id=doc_id, keep_version=None)
+        )
 
     @DBOS.step(**_RETRIES)
     async def fail_document(self, doc_id: DocumentId, why: str) -> None:

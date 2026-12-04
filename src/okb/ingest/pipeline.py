@@ -18,7 +18,7 @@ from okb.core.ids import DataSourceId, DocumentId, KnowledgeBaseId, derive_chunk
 from okb.core.model import VectorIngestionConfiguration, stored_version
 from okb.core.parse import ParsedDocument, ParseInput, Parser
 from okb.core.source import DocumentSource, FetchedObject, SourceObject, check_size
-from okb.core.vector import ChunkRecord, DeleteDocument, IndexRef, VectorStore
+from okb.core.vector import ChunkRecord, IndexRef, VectorStore
 
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 """Larger documents fail without being read, as in Bedrock."""
@@ -139,13 +139,3 @@ def records(
 
 async def upsert(store: VectorStore, index: IndexRef, chunks: list[ChunkRecord]) -> None:
     await store.upsert(index, chunks)
-
-
-async def delete_old_versions(
-    store: VectorStore, index: IndexRef, doc_id: DocumentId, version: DocumentVersion
-) -> int:
-    """After the new version is committed: never before, or the document
-    could be left with no chunks."""
-    return await store.delete(
-        index, DeleteDocument(document_id=doc_id, keep_version=version.stored)
-    )

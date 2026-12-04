@@ -231,6 +231,23 @@ def test_syncs_documents_into_the_vector_store(
     assert rechunked["note.txt"][0][1] != after["note.txt"][0][1]
 
 
+def test_a_modified_document_loses_its_old_chunks_even_if_it_fails(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+) -> None:
+    put({"docs/note.txt": "A short note."})
+    assert counts(sync(client, data_source))["new"] == 1
+    assert sorted(chunks(env)) == ["note.txt"]
+
+    put({"docs/note.txt": "   "})  # overwritten with a version that cannot be indexed
+    job = sync(client, data_source)
+    assert counts(job) == {"scanned": 1, "new": 0, "modified": 0, "deleted": 0, "failed": 1}
+    assert documents(client, data_source) == {"note.txt": ("FAILED", "the document has no text")}
+    assert chunks(env) == {}  # searches no longer return the old text
+
+
 def counts(job: dict[str, Any]) -> dict[str, int]:
     s = job["statistics"]
     return {
