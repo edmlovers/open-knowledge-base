@@ -10,6 +10,7 @@ use crate::chunk::ChunkingConfiguration;
 use crate::ids::{DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId};
 use crate::parse::ParsingConfiguration;
 use crate::vector::SearchType;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,54 @@ pub struct KnowledgeBase {
     pub status: KnowledgeBaseStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Longest knowledge base name, as in Bedrock's `CreateKnowledgeBase`.
+pub const NAME_MAX_LEN: usize = 100;
+/// Longest knowledge base description, as in Bedrock's `CreateKnowledgeBase`.
+pub const DESCRIPTION_MAX_LEN: usize = 200;
+
+impl KnowledgeBase {
+    /// Checks a name against Bedrock's pattern `([0-9a-zA-Z][_-]?){1,100}`:
+    /// letters and digits, each optionally followed by a single `-` or `_`.
+    pub fn validate_name(name: &str) -> Result<()> {
+        let mut groups = 0;
+        let mut prev_alnum = false;
+        for c in name.chars() {
+            if c.is_ascii_alphanumeric() {
+                groups += 1;
+                prev_alnum = true;
+            } else if (c == '-' || c == '_') && prev_alnum {
+                prev_alnum = false;
+            } else {
+                return Err(Error::InvalidInput(
+                    "name may contain letters and digits, each optionally followed by a single - or _"
+                        .into(),
+                ));
+            }
+        }
+        if groups == 0 || groups > NAME_MAX_LEN {
+            return Err(Error::InvalidInput(format!(
+                "name must have 1 to {NAME_MAX_LEN} letters or digits"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn validate_description(description: &str) -> Result<()> {
+        if description.chars().count() > DESCRIPTION_MAX_LEN {
+            return Err(Error::InvalidInput(format!(
+                "description must be at most {DESCRIPTION_MAX_LEN} characters"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The table okb creates for a knowledge base: `kb_` plus its id in hex.
+    /// Short enough that derived index names stay within Postgres' 63 bytes.
+    pub fn managed_index_name(id: KnowledgeBaseId) -> String {
+        format!("kb_{}", id.0.simple())
+    }
 }
 
 /// The embedding model a KB was created with, copied from the config
@@ -75,6 +124,28 @@ pub enum KnowledgeBaseStatus {
     Active,
     Deleting,
     Failed,
+}
+
+impl KnowledgeBaseStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Creating => "CREATING",
+            Self::Active => "ACTIVE",
+            Self::Deleting => "DELETING",
+            Self::Failed => "FAILED",
+        }
+    }
+}
+
+impl std::str::FromStr for KnowledgeBaseStatus {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        [Self::Creating, Self::Active, Self::Deleting, Self::Failed]
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| Error::Internal(format!("unknown knowledge base status {s:?}")))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,4 +257,48 @@ pub struct IngestionJobStatistics {
     pub number_of_metadata_documents_modified: u64,
     pub number_of_documents_deleted: u64,
     pub number_of_documents_failed: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_bedrock_style_names() {
+        for name in [
+            "a",
+            "kb1",
+            "knowledge-base-x1y2z",
+            "a_b-c",
+            "a-",
+            &"x".repeat(100),
+        ] {
+            assert!(KnowledgeBase::validate_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_names() {
+        for name in ["", "-a", "a--b", "a_-b", "a b", "é", &"x".repeat(101)] {
+            assert!(KnowledgeBase::validate_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn limits_description_length() {
+        assert!(KnowledgeBase::validate_description(&"é".repeat(200)).is_ok());
+        assert!(KnowledgeBase::validate_description(&"x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn status_round_trips_through_its_string_form() {
+        for s in [
+            KnowledgeBaseStatus::Creating,
+            KnowledgeBaseStatus::Active,
+            KnowledgeBaseStatus::Deleting,
+            KnowledgeBaseStatus::Failed,
+        ] {
+            assert_eq!(s.as_str().parse::<KnowledgeBaseStatus>().ok(), Some(s));
+        }
+    }
 }

@@ -92,8 +92,9 @@ docker compose up -d
 cp .env.example .env
 cp okb.example.toml okb.toml
 
-# Validate the configuration, then start the server
+# Validate the configuration, create the app database schema, start the server
 cargo run -p okb-cli -- check-config
+cargo run -p okb-cli -- migrate         # run again after each upgrade
 cargo run -p okb-cli -- serve           # http://127.0.0.1:8080/healthz
 
 # In another terminal: the web UI, proxying API calls to the server
@@ -160,6 +161,7 @@ After the first release, in rough order of priority:
 ```
 crates/
   okb-core              domain types and extension traits
+  okb-app-db            app database: migrations, knowledge bases and their state
   okb-providers         embedding and rerank providers
   okb-vector-pgvector   pgvector vector store
   okb-source-s3         S3 data source
@@ -182,7 +184,7 @@ Before opening a pull request:
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace                  # integration tests need Docker
 cd ui && pnpm build
 ```
 

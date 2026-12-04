@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use okb_app_db::AppDb;
 use okb_core::config::AppConfig;
+use okb_server::AppState;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -28,16 +30,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the HTTP server.
+    /// Run the HTTP server. The app database must be migrated first.
     Serve,
+    /// Apply pending app database migrations and exit.
+    Migrate,
     /// Validate the configuration file and exit.
     CheckConfig,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // A `.env` file in the working directory is optional; real environment
+    // variables take precedence over it.
+    let dotenv = dotenvy::dotenv();
     let cli = Cli::parse();
     init_tracing(cli.log_json);
+
+    if let Err(e) = dotenv {
+        if !e.not_found() {
+            return Err(e).context("reading .env");
+        }
+    }
 
     let config = AppConfig::load(&cli.config)
         .with_context(|| format!("loading {}", cli.config.display()))?;
@@ -53,12 +66,26 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Command::Serve => okb_server::serve(config).await.context("server failed"),
+        Command::Migrate => {
+            let env = |name: &str| std::env::var(name).ok();
+            let url = okb_server::app_db_url(&config, &env)?;
+            let db = AppDb::connect(&url)
+                .await
+                .context("connecting to the app database")?;
+            let applied = db.migrate().await?;
+            println!("app database: {applied} migration(s) applied, schema is up to date");
+            Ok(())
+        }
+        Command::Serve => {
+            let state = AppState::from_env(config).await?;
+            okb_server::serve(state).await.context("server failed")
+        }
     }
 }
 
 fn init_tracing(json: bool) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn"));
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     if json {
         builder.json().init();

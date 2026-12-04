@@ -1,13 +1,19 @@
-use std::sync::Arc;
-
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use okb_app_db::AppDb;
 use okb_core::config::AppConfig;
 use okb_server::{AppState, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const EXAMPLE: &str = include_str!("../../../okb.example.toml");
+
+/// The catalog needs no database; nothing here ever connects.
+fn state(config: AppConfig) -> AppState {
+    const UNUSED: &str = "postgres://unused@127.0.0.1:1/unused";
+    let db = AppDb::connect_lazy(UNUSED).expect("lazy pool");
+    AppState::new(config, db, &|_| Some(UNUSED.to_owned())).expect("state")
+}
 
 /// Strings from the example config that must never leave the server.
 const SECRETS_AND_INTERNALS: [&str; 9] = [
@@ -24,9 +30,7 @@ const SECRETS_AND_INTERNALS: [&str; 9] = [
 
 async fn get(path: &str) -> Value {
     let config = AppConfig::from_toml_str(EXAMPLE).expect("example config must parse");
-    let app = router(AppState {
-        config: Arc::new(config),
-    });
+    let app = router(state(config));
     let res = app
         .oneshot(Request::get(path).body(Body::empty()).expect("request"))
         .await
@@ -95,9 +99,7 @@ async fn display_name_falls_back_to_id() {
         "#,
     )
     .expect("config");
-    let app = router(AppState {
-        config: Arc::new(config),
-    });
+    let app = router(state(config));
     let res = app
         .oneshot(
             Request::get("/v1/embedding-models")
@@ -122,6 +124,8 @@ async fn serves_openapi_document() {
         "/v1/embedding-models",
         "/v1/rerank-models",
         "/v1/vector-stores",
+        "/v1/knowledge-bases",
+        "/v1/knowledge-bases/{knowledgeBaseId}",
     ] {
         assert!(paths.contains_key(p), "missing {p}");
     }

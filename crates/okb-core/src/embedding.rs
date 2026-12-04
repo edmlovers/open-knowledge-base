@@ -14,22 +14,15 @@ pub enum InputType {
     Document,
 }
 
-#[derive(Debug, Clone)]
-pub struct EmbedRequest<'a> {
-    /// Provider-side model name (e.g. `text-embedding-3-small`).
-    pub model: &'a str,
-    pub input_type: InputType,
-    pub texts: &'a [String],
-    /// Expected vector length; providers that support it request this size.
-    pub dimensions: u32,
-}
-
-/// A connection to an embedding API. One instance per `[providers.*]` entry.
+/// One embedding model from the config catalog, ready to call.
+///
+/// There is one instance per `[[embedding_models]]` entry: the model name,
+/// query/document prefixes and provider connection are fixed when it is
+/// built, so callers only say what to embed.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
     /// Returns one vector per input text, in order.
-    async fn embed(&self, request: EmbedRequest<'_>) -> Result<Vec<Vec<f32>>>;
-
-    /// Largest number of texts accepted in one call.
-    fn max_batch_size(&self) -> usize;
+    ///
+    /// Inputs larger than one provider call are split into batches.
+    async fn embed(&self, input_type: InputType, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 }

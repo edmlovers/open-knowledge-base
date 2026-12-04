@@ -24,6 +24,26 @@ pub enum SearchType {
     Hybrid,
 }
 
+impl SearchType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Semantic => "SEMANTIC",
+            Self::Hybrid => "HYBRID",
+        }
+    }
+}
+
+impl std::str::FromStr for SearchType {
+    type Err = crate::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        [Self::Semantic, Self::Hybrid]
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| crate::Error::InvalidInput(format!("unknown search type {s:?}")))
+    }
+}
+
 /// What a store can do. Requests that need more fail with a clear error
 /// instead of silently degrading.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

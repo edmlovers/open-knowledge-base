@@ -31,6 +31,130 @@
         }
       }
     },
+    "/v1/knowledge-bases": {
+      "get": {
+        "tags": [
+          "knowledge-bases"
+        ],
+        "summary": "Lists the knowledge bases, newest first.",
+        "operationId": "listKnowledgeBases",
+        "responses": {
+          "200": {
+            "description": "The knowledge bases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeBaseList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "knowledge-bases"
+        ],
+        "summary": "Creates a knowledge base.",
+        "description": "Checks that the embedding model returns vectors of the declared size,\nthen creates the knowledge base's table in the vector store.",
+        "operationId": "createKnowledgeBase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKnowledgeBaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The knowledge base is ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeBase"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, or the model returned vectors of another size",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The embedding provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}": {
+      "get": {
+        "tags": [
+          "knowledge-bases"
+        ],
+        "summary": "Gets one knowledge base.",
+        "operationId": "getKnowledgeBase",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "description": "The knowledge base id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The knowledge base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeBase"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/rerank-models": {
       "get": {
         "tags": [
@@ -76,6 +200,83 @@
   },
   "components": {
     "schemas": {
+      "CreateKnowledgeBaseConfiguration": {
+        "type": "object",
+        "required": [
+          "vectorKnowledgeBaseConfiguration"
+        ],
+        "properties": {
+          "vectorKnowledgeBaseConfiguration": {
+            "$ref": "#/components/schemas/CreateVectorKnowledgeBaseConfiguration"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateKnowledgeBaseRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "knowledgeBaseConfiguration",
+          "storageConfiguration"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Letters and digits, each optionally followed by a single `-` or `_`;\nup to 100 letters and digits. Unique within the instance."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Up to 200 characters."
+          },
+          "knowledgeBaseConfiguration": {
+            "$ref": "#/components/schemas/CreateKnowledgeBaseConfiguration"
+          },
+          "storageConfiguration": {
+            "$ref": "#/components/schemas/CreateStorageConfiguration"
+          },
+          "defaultSearchType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchType",
+                "description": "Used when a `Retrieve` request does not set `overrideSearchType`.\nDefaults to `SEMANTIC`; `HYBRID` needs a store that supports it."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateStorageConfiguration": {
+        "type": "object",
+        "required": [
+          "vectorStoreId"
+        ],
+        "properties": {
+          "vectorStoreId": {
+            "type": "string",
+            "description": "An id from `GET /v1/vector-stores`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateVectorKnowledgeBaseConfiguration": {
+        "type": "object",
+        "required": [
+          "embeddingModelId"
+        ],
+        "properties": {
+          "embeddingModelId": {
+            "type": "string",
+            "description": "An id from `GET /v1/embedding-models`."
+          }
+        },
+        "additionalProperties": false
+      },
       "EmbeddingModel": {
         "type": "object",
         "required": [
@@ -111,6 +312,121 @@
           }
         }
       },
+      "ErrorBody": {
+        "type": "object",
+        "description": "The body of every control-plane error response.",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for a person to read."
+          }
+        }
+      },
+      "FieldMapping": {
+        "type": "object",
+        "required": [
+          "vectorField",
+          "textField",
+          "metadataField"
+        ],
+        "properties": {
+          "vectorField": {
+            "type": "string"
+          },
+          "textField": {
+            "type": "string"
+          },
+          "metadataField": {
+            "type": "string"
+          }
+        }
+      },
+      "KnowledgeBase": {
+        "type": "object",
+        "required": [
+          "knowledgeBaseId",
+          "name",
+          "knowledgeBaseConfiguration",
+          "storageConfiguration",
+          "defaultSearchType",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "knowledgeBaseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "knowledgeBaseConfiguration": {
+            "$ref": "#/components/schemas/KnowledgeBaseConfiguration"
+          },
+          "storageConfiguration": {
+            "$ref": "#/components/schemas/StorageConfiguration"
+          },
+          "defaultSearchType": {
+            "$ref": "#/components/schemas/SearchType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/KnowledgeBaseStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "KnowledgeBaseConfiguration": {
+        "type": "object",
+        "required": [
+          "vectorKnowledgeBaseConfiguration"
+        ],
+        "properties": {
+          "vectorKnowledgeBaseConfiguration": {
+            "$ref": "#/components/schemas/VectorKnowledgeBaseConfiguration"
+          }
+        }
+      },
+      "KnowledgeBaseList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeBase"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "KnowledgeBaseStatus": {
+        "type": "string",
+        "enum": [
+          "CREATING",
+          "ACTIVE",
+          "DELETING",
+          "FAILED"
+        ]
+      },
       "RerankModel": {
         "type": "object",
         "required": [
@@ -137,6 +453,53 @@
             "items": {
               "$ref": "#/components/schemas/RerankModel"
             }
+          }
+        }
+      },
+      "SearchType": {
+        "type": "string",
+        "enum": [
+          "SEMANTIC",
+          "HYBRID"
+        ]
+      },
+      "StorageConfiguration": {
+        "type": "object",
+        "description": "Fixed at creation.",
+        "required": [
+          "vectorStoreId",
+          "indexName",
+          "fieldMapping"
+        ],
+        "properties": {
+          "vectorStoreId": {
+            "type": "string"
+          },
+          "indexName": {
+            "type": "string",
+            "description": "The knowledge base's table in the vector store."
+          },
+          "fieldMapping": {
+            "$ref": "#/components/schemas/FieldMapping"
+          }
+        }
+      },
+      "VectorKnowledgeBaseConfiguration": {
+        "type": "object",
+        "description": "Fixed at creation.",
+        "required": [
+          "embeddingModelId",
+          "dimensions"
+        ],
+        "properties": {
+          "embeddingModelId": {
+            "type": "string"
+          },
+          "dimensions": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Length of the vectors, checked against the model at creation.",
+            "minimum": 0
           }
         }
       },
@@ -196,6 +559,10 @@
     {
       "name": "catalog",
       "description": "Options declared by the admin in the config file"
+    },
+    {
+      "name": "knowledge-bases",
+      "description": "Knowledge bases"
     }
   ]
 }

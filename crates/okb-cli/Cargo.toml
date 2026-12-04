@@ -11,10 +11,12 @@ name = "okb"
 path = "src/main.rs"
 
 [dependencies]
+okb-app-db.workspace = true
 okb-core.workspace = true
 okb-server.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+dotenvy.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -23,9 +23,9 @@ import {
   type SelectOption,
 } from 'naive-ui'
 import { useEmbeddingModels, useVectorStores } from '../api/catalog'
+import type { SearchType } from '../api/client'
+import { useCreateKnowledgeBase } from '../api/knowledgeBases'
 import { DESCRIPTION_MAX, nameError, suggestedName } from '../knowledgeBaseRules'
-
-type SearchType = 'SEMANTIC' | 'HYBRID'
 
 const router = useRouter()
 
@@ -70,6 +70,37 @@ function retry() {
 
 function cancel() {
   void router.push({ name: 'knowledge-bases' })
+}
+
+const create = useCreateKnowledgeBase()
+
+const canSubmit = computed(
+  () =>
+    nameError(name.value) === undefined &&
+    embeddingModelId.value !== null &&
+    vectorStoreId.value !== null &&
+    !create.isPending.value,
+)
+
+function submit() {
+  nameTouched.value = true
+  if (!canSubmit.value || embeddingModelId.value === null || vectorStoreId.value === null) return
+  const trimmed = description.value.trim()
+  create.mutate(
+    {
+      name: name.value,
+      description: trimmed.length > 0 ? trimmed : null,
+      knowledgeBaseConfiguration: {
+        vectorKnowledgeBaseConfiguration: { embeddingModelId: embeddingModelId.value },
+      },
+      storageConfiguration: { vectorStoreId: vectorStoreId.value },
+      defaultSearchType: defaultSearchType.value,
+    },
+    {
+      onSuccess: (kb) =>
+        void router.push({ name: 'knowledge-base', params: { id: kb.knowledgeBaseId } }),
+    },
+  )
 }
 </script>
 
@@ -163,10 +194,25 @@ function cancel() {
       </NText>
     </NCard>
 
+    <NAlert
+      v-if="create.isError.value"
+      type="error"
+      title="The knowledge base was not created"
+      class="section"
+    >
+      {{ create.error.value?.message }}
+    </NAlert>
+
     <NSpace justify="end">
-      <NButton @click="cancel">Cancel</NButton>
-      <!-- Submitting comes with the knowledge base endpoints. -->
-      <NButton type="primary" disabled>Create knowledge base</NButton>
+      <NButton :disabled="create.isPending.value" @click="cancel">Cancel</NButton>
+      <NButton
+        type="primary"
+        :disabled="!canSubmit"
+        :loading="create.isPending.value"
+        @click="submit"
+      >
+        Create knowledge base
+      </NButton>
     </NSpace>
   </NForm>
 </template>

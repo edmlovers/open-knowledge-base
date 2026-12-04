@@ -1,0 +1,16 @@
+[package]
+name = "okb-app-db"
+description = "The okb app database: migrations and control-plane state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+okb-core.workspace = true
+chrono.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
