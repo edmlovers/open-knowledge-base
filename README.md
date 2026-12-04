@@ -143,7 +143,7 @@ display_name = "Local MinIO"
 
 `dimensions` is the length of the vectors the model returns; okb checks it when a knowledge base is created. Models that can shorten their vectors (OpenAI `text-embedding-3`, Gemini, Cohere v4, Voyage, Jina, Qwen3) return a smaller size when the entry sets `request_dimensions = true`. Models that need an instruction before queries or documents (nomic, e5, Qwen3) take `query_prefix` and `document_prefix`.
 
-An S3 connection without key variables uses botocore's default chain (profiles, instance roles); `region` and `ca_bundle` are optional. Users pick a connection by its id and display name, and never see its endpoint or keys.
+An S3 connection without key variables uses botocore's default chain (profiles, instance roles); `region`, `ca_bundle` and `session_token_env` (for temporary keys) are optional. Users pick a connection by its id and display name, and never see its endpoint or keys.
 
 See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
 
