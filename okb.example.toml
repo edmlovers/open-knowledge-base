@@ -80,3 +80,19 @@ display_name = "Cohere rerank 3.5"
 kind = "pgvector"
 url_env = "VECTOR_DATABASE_URL"
 display_name = "Main pgvector"
+
+# ----------------------------------------------------------- S3 connections --
+# Where data sources read documents from. Users pick a connection by id; they
+# never see its endpoint or keys. Without access_key_id_env and
+# secret_access_key_env, the standard AWS credential chain is used.
+
+[s3_connections.aws]
+region = "us-east-1"
+display_name = "AWS S3"
+
+[s3_connections.minio]
+endpoint_url = "http://127.0.0.1:9000"
+access_key_id_env = "MINIO_ACCESS_KEY_ID"
+secret_access_key_env = "MINIO_SECRET_ACCESS_KEY"
+display_name = "Local MinIO"
+# ca_bundle = "/etc/ssl/private-ca.pem"   # for a service behind a private CA

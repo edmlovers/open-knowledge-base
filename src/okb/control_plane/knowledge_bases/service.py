@@ -11,10 +11,10 @@ from okb.core.embedding import EmbeddingProvider, InputType
 from okb.core.errors import InvalidInputError, NotFoundError, UnsupportedError
 from okb.core.ids import KnowledgeBaseId, new_knowledge_base_id
 from okb.core.model import (
+    Description,
     EmbeddingSnapshot,
     FieldMapping,
     KnowledgeBase,
-    KnowledgeBaseDescription,
     KnowledgeBaseName,
     KnowledgeBaseStatus,
     SearchType,
@@ -40,7 +40,7 @@ class CreateKnowledgeBase(BaseModel, frozen=True, extra="forbid"):
     """A catalog id."""
     table_name: str
     """A table the user created in that store."""
-    description: KnowledgeBaseDescription = None
+    description: Description = None
     field_mapping: FieldMapping = Field(default_factory=FieldMapping)
     default_search_type: SearchType = SearchType.SEMANTIC
 

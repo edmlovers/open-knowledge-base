@@ -1,14 +1,12 @@
 """`KnowledgeBaseRepository` on the app database."""
 
-import builtins
 from datetime import UTC
 from typing import Any
 
 import psycopg
-from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from okb.control_plane.app_db import storage_error
+from okb.control_plane.app_db import connection, fetch_all
 from okb.core.errors import ConflictError, InternalError
 from okb.core.ids import KnowledgeBaseId
 from okb.core.model import (
@@ -29,9 +27,6 @@ _COLUMNS = (
 )
 
 
-type _Row = dict[str, Any]
-
-
 class PgKnowledgeBases:
     """The `knowledge_bases` table."""
 
@@ -40,8 +35,8 @@ class PgKnowledgeBases:
 
     async def insert(self, kb: KnowledgeBase) -> None:
         fields = kb.storage.field_mapping
-        try:
-            async with self._pool.connection() as conn:
+        async with connection(self._pool) as conn:
+            try:
                 await conn.execute(
                     f"INSERT INTO knowledge_bases ({_COLUMNS})"  # noqa: S608 (constant columns)
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -64,17 +59,18 @@ class PgKnowledgeBases:
                         kb.updated_at,
                     ),
                 )
-        except psycopg.errors.UniqueViolation as e:
-            if e.diag.constraint_name == "knowledge_bases_name_key":
-                raise ConflictError(f"a knowledge base named {kb.name!r} already exists") from None
-            raise ConflictError(
-                f"table {kb.storage.index_name!r} is already used by another knowledge base"
-            ) from None
-        except psycopg.Error as e:
-            raise storage_error(e) from e
+            except psycopg.errors.UniqueViolation as e:
+                if e.diag.constraint_name == "knowledge_bases_name_key":
+                    raise ConflictError(
+                        f"a knowledge base named {kb.name!r} already exists"
+                    ) from None
+                raise ConflictError(
+                    f"table {kb.storage.index_name!r} is already used by another knowledge base"
+                ) from None
 
     async def list(self) -> list[KnowledgeBase]:
-        rows = await self._fetch(
+        rows = await fetch_all(
+            self._pool,
             f"SELECT {_COLUMNS} FROM knowledge_bases"  # noqa: S608 (constant columns)
             " ORDER BY created_at DESC, id DESC",
             (),
@@ -82,23 +78,15 @@ class PgKnowledgeBases:
         return [_from_row(row) for row in rows]
 
     async def get(self, kb_id: KnowledgeBaseId) -> KnowledgeBase | None:
-        rows = await self._fetch(
+        rows = await fetch_all(
+            self._pool,
             f"SELECT {_COLUMNS} FROM knowledge_bases WHERE id = %s",  # noqa: S608
             (kb_id,),
         )
         return _from_row(rows[0]) if rows else None
 
-    async def _fetch(self, query: str, params: tuple[Any, ...]) -> builtins.list[_Row]:
-        try:
-            async with self._pool.connection() as conn:
-                cursor = conn.cursor(row_factory=dict_row)
-                await cursor.execute(query, params)
-                return await cursor.fetchall()
-        except psycopg.Error as e:
-            raise storage_error(e) from e
 
-
-def _from_row(row: _Row) -> KnowledgeBase:
+def _from_row(row: dict[str, Any]) -> KnowledgeBase:
     try:
         return KnowledgeBase(
             id=KnowledgeBaseId(row["id"]),

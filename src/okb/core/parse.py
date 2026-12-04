@@ -18,10 +18,10 @@ class ParsingStrategy(StrEnum):
     # Later: EXTERNAL (endpoint), LLM (model_id).
 
 
-class ParsingConfiguration(ApiModel):
+class ParsingConfiguration(ApiModel, frozen=True):
     """Per data source. Mirrors Bedrock's `parsingConfiguration`."""
 
-    strategy: ParsingStrategy = ParsingStrategy.NATIVE
+    parsing_strategy: ParsingStrategy = ParsingStrategy.NATIVE
 
 
 class ElementKind(StrEnum):

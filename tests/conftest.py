@@ -9,7 +9,11 @@ from typing import Any, override
 
 import psycopg
 import pytest
+from botocore.session import get_session as botocore_session
 from testcontainers.community.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.image import DockerImage
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -84,6 +88,98 @@ def app_db_url(new_database: Callable[[], str]) -> str:
 def vector_db_url(new_database: Callable[[], str]) -> str:
     """An empty vector database, separate from the app database."""
     return new_database()
+
+
+# ------------------------------------------------------------------- s3 --
+
+AWS_EMULATOR_PORT = 9297
+
+
+@dataclass(frozen=True)
+class S3Server:
+    """An S3 server (AWS Emulator) and the only credentials it accepts."""
+
+    endpoint_url: str
+    access_key: str
+    secret_key: str
+    ca_bundle: str
+    """Its self-signed CA certificate, as a file."""
+
+    @property
+    def env(self) -> dict[str, str]:
+        """okb's environment for the keys `connection_toml` names."""
+        return {
+            "S3_TEST_ACCESS_KEY_ID": self.access_key,
+            "S3_TEST_SECRET_ACCESS_KEY": self.secret_key,
+        }
+
+    def connection_toml(self, connection_id: str = "test") -> str:
+        """An `[s3_connections.*]` entry for this server."""
+        return (
+            f"[s3_connections.{connection_id}]\n"
+            f'endpoint_url = "{self.endpoint_url}"\n'
+            'access_key_id_env = "S3_TEST_ACCESS_KEY_ID"\n'
+            'secret_access_key_env = "S3_TEST_SECRET_ACCESS_KEY"\n'
+            f'ca_bundle = "{self.ca_bundle}"\n'
+        )
+
+    def create_bucket(self, name: str) -> None:
+        client = botocore_session().create_client(
+            "s3",
+            endpoint_url=self.endpoint_url,
+            region_name="us-east-1",
+            aws_access_key_id=self.access_key,
+            aws_secret_access_key=self.secret_key,
+            verify=self.ca_bundle,
+        )
+        client.create_bucket(Bucket=name)  # type: ignore[attr-defined]  # untyped botocore
+
+
+@pytest.fixture(scope="session")
+def s3_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[S3Server]:
+    """AWS Emulator for the whole run, built from `tests/aws_emulator`. It checks
+    request signatures like S3 and makes new keys each time it starts."""
+    with (
+        DockerImage(
+            ROOT / "tests" / "aws_emulator",
+            tag="okb-test-aws-emulator",
+            clean_up=False,  # keep it, and its cached layers, for the next run
+        ) as image,
+        DockerContainer(str(image))
+        .with_command(f"-p {AWS_EMULATOR_PORT}")
+        .with_exposed_ports(AWS_EMULATOR_PORT)
+        .waiting_for(LogMessageWaitStrategy("emulator server information")) as container,
+    ):
+        files = f"/home/emulator/.aws/emulator/{AWS_EMULATOR_PORT}"
+
+        def read(name: str) -> str:
+            code, output = container.exec(["cat", f"{files}/{name}"])
+            assert code == 0, output
+            return str(output.decode())
+
+        credentials = dict(
+            line.replace(" ", "").split("=", 1)
+            for line in read("emulator_credentials").splitlines()
+            if "=" in line
+        )
+        ca_bundle = tmp_path_factory.mktemp("aws-emulator") / "ca.pem"
+        ca_bundle.write_text(read("ca.pem"))
+        host = container.get_container_host_ip()
+        port = container.get_exposed_port(AWS_EMULATOR_PORT)
+        yield S3Server(
+            endpoint_url=f"https://{host}:{port}",
+            access_key=credentials["aws_access_key_id"],
+            secret_key=credentials["aws_secret_access_key"],
+            ca_bundle=str(ca_bundle),
+        )
+
+
+@pytest.fixture
+def bucket(s3_server: S3Server) -> str:
+    """A new, empty bucket."""
+    name = f"t-{uuid.uuid4().hex[:12]}"
+    s3_server.create_bucket(name)
+    return name
 
 
 # -------------------------------------------------------- embedding stub --

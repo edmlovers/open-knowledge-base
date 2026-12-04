@@ -1,4 +1,5 @@
-"""Builds the catalog a user picks from when creating a knowledge base.
+"""Builds the catalog a user picks from when creating a knowledge base or a
+data source.
 
 The option types are separate from the config types on purpose: they carry
 only what a user needs to pick an option, never provider names, URLs, model
@@ -22,6 +23,12 @@ class EmbeddingModelOption:
 
 @dataclass(frozen=True, slots=True)
 class RerankModelOption:
+    id: str
+    display_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class S3ConnectionOption:
     id: str
     display_name: str
 
@@ -76,4 +83,10 @@ class CatalogService:
                 capabilities=self._capabilities_by_kind[store.kind],
             )
             for store_id, store in self._config.vector_stores.items()
+        ]
+
+    def s3_connections(self) -> list[S3ConnectionOption]:
+        return [
+            S3ConnectionOption(id=connection_id, display_name=c.display_name or connection_id)
+            for connection_id, c in self._config.s3_connections.items()
         ]

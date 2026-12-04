@@ -4,16 +4,17 @@ Chunks are deliberately absent: they live only in the vector store, which is
 a separate database from the app database.
 """
 
+import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints
 
 from okb.core.chunk import ChunkingConfiguration, FixedSizeChunkingConfiguration
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
 from okb.core.parse import ParsingConfiguration
-from okb.core.schema import ApiOutput
+from okb.core.schema import ApiModel, ApiOutput
 
 
 class SearchType(StrEnum):
@@ -68,9 +69,11 @@ def _blank_to_none(value: object) -> object:
     return None if isinstance(value, str) and not value.strip() else value
 
 
+_NAME_PATTERN = r"^([0-9a-zA-Z][_-]?){1,100}$"
+
 type KnowledgeBaseName = Annotated[
     str,
-    StringConstraints(pattern=r"^([0-9a-zA-Z][_-]?){1,100}$"),
+    StringConstraints(pattern=_NAME_PATTERN),
     Field(
         description="Letters and digits, each optionally followed by a single `-` or `_`; "
         "up to 100 letters and digits. Unique within the instance."
@@ -78,18 +81,18 @@ type KnowledgeBaseName = Annotated[
 ]
 """As in Bedrock's `CreateKnowledgeBase`."""
 
-type KnowledgeBaseDescription = Annotated[
+type Description = Annotated[
     Annotated[str, StringConstraints(max_length=200)] | None,
     BeforeValidator(_blank_to_none),
     Field(description="Up to 200 characters. A blank description is no description."),
 ]
-"""As in Bedrock's `CreateKnowledgeBase`."""
+"""As in Bedrock's `CreateKnowledgeBase` and `CreateDataSource`."""
 
 
 class KnowledgeBase(ApiOutput, frozen=True):
     id: KnowledgeBaseId
     name: KnowledgeBaseName
-    description: KnowledgeBaseDescription = None
+    description: Description = None
     embedding: EmbeddingSnapshot
     """Immutable after creation."""
     storage: StorageConfiguration
@@ -100,34 +103,107 @@ class KnowledgeBase(ApiOutput, frozen=True):
     updated_at: datetime
 
 
-class S3Configuration(ApiOutput):
-    type: Literal["S3"] = "S3"
-    bucket: str
-    inclusion_prefixes: list[str] = Field(default_factory=list)
-    """Only objects under these prefixes are ingested. Empty = whole bucket."""
-    endpoint_url: str | None = None
-    """For S3-compatible services (MinIO, R2). `None` = AWS."""
-    region: str | None = None
+_BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 
 
-type DataSourceConfiguration = S3Configuration
+def _check_bucket_name(value: str) -> str:
+    if not value:
+        raise ValueError("enter the bucket name")
+    if not _BUCKET_NAME.fullmatch(value):
+        raise ValueError("use 3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires")
+    return value
+
+
+type BucketName = Annotated[
+    str,
+    AfterValidator(_check_bucket_name),
+    Field(description="3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires."),
+]
+
+type S3Prefix = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+def _unique(values: list[str]) -> list[str]:
+    if len(set(values)) != len(values):
+        raise ValueError("prefixes must be unique")
+    return values
+
+
+class S3Configuration(ApiModel, frozen=True):
+    """Where the documents are. The connection, declared by the admin in the
+    config file, holds the endpoint and credentials; nothing secret is stored
+    with the data source."""
+
+    connection_id: str = Field(
+        description="Where the bucket is: an id from `GET /v1/s3-connections`."
+    )
+    bucket_name: BucketName
+    inclusion_prefixes: Annotated[list[S3Prefix], AfterValidator(_unique)] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Only objects whose keys start with one of these are ingested. "
+        "Empty: the whole bucket.",
+    )
+
+
+class DataSourceType(StrEnum):
+    S3 = "S3"
+
+
+class DataSourceConfiguration(ApiModel, frozen=True):
+    """Mirrors Bedrock's `dataSourceConfiguration`. v1 knows only S3."""
+
+    type: DataSourceType = DataSourceType.S3
+    s3_configuration: S3Configuration
+
+
+class VectorIngestionConfiguration(ApiModel, frozen=True):
+    """Mirrors Bedrock's `vectorIngestionConfiguration`. Changing it makes the
+    next sync re-index every document of the data source."""
+
+    chunking_configuration: ChunkingConfiguration = Field(
+        default_factory=FixedSizeChunkingConfiguration,
+        description="Defaults to fixed-size chunks of 300 tokens with 20% overlap.",
+    )
+    parsing_configuration: ParsingConfiguration = Field(default_factory=ParsingConfiguration)
 
 
 class DataDeletionPolicy(StrEnum):
+    """What happens to a data source's chunks when it is deleted."""
+
     DELETE = "DELETE"
-    """Delete the data source's chunks from the vector store."""
+    """Delete them from the vector store."""
     RETAIN = "RETAIN"
     """Keep them."""
 
 
-class DataSource(ApiOutput):
+class DataSourceStatus(StrEnum):
+    """Bedrock's data source statuses."""
+
+    AVAILABLE = "AVAILABLE"
+    DELETING = "DELETING"
+    DELETE_UNSUCCESSFUL = "DELETE_UNSUCCESSFUL"
+
+
+type DataSourceName = Annotated[
+    str,
+    StringConstraints(pattern=_NAME_PATTERN),
+    Field(
+        description="Letters and digits, each optionally followed by a single `-` or `_`; "
+        "up to 100 letters and digits. Unique within the knowledge base."
+    ),
+]
+"""As in Bedrock's `CreateDataSource`."""
+
+
+class DataSource(ApiOutput, frozen=True):
     id: DataSourceId
     knowledge_base_id: KnowledgeBaseId
-    name: str
-    description: str | None = None
-    source: DataSourceConfiguration
-    parsing: ParsingConfiguration = Field(default_factory=ParsingConfiguration)
-    chunking: ChunkingConfiguration = Field(default_factory=FixedSizeChunkingConfiguration)
+    name: DataSourceName
+    description: Description = None
+    status: DataSourceStatus
+    configuration: DataSourceConfiguration
+    vector_ingestion: VectorIngestionConfiguration
     data_deletion_policy: DataDeletionPolicy = DataDeletionPolicy.DELETE
     created_at: datetime
     updated_at: datetime

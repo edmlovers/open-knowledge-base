@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from okb.control_plane.app_db import migrations
+
 
 def write_config(repo_root: Path, tmp_path: Path) -> Path:
     config = tmp_path / "okb.toml"
@@ -33,7 +35,7 @@ def test_graceful_stop_exits_zero(
         okb(config, "migrate"), env=run_env, capture_output=True, text=True, check=False
     )
     assert migrated.returncode == 0, migrated.stderr
-    assert "1 migration(s) applied" in migrated.stdout
+    assert f"{len(migrations())} migration(s) applied" in migrated.stdout
 
     with subprocess.Popen(  # noqa: S603 (fixed arguments)
         okb(config, "serve"), env=run_env, stderr=subprocess.PIPE, text=True

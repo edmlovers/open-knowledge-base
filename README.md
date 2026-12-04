@@ -133,9 +133,17 @@ dimensions = 1536
 [vector_stores.main]
 kind = "pgvector"
 url_env = "VECTOR_DATABASE_URL"
+
+[s3_connections.minio]                  # data sources read their bucket through one of these
+endpoint_url = "http://127.0.0.1:9000"  # omit for AWS S3
+access_key_id_env = "MINIO_ACCESS_KEY_ID"
+secret_access_key_env = "MINIO_SECRET_ACCESS_KEY"
+display_name = "Local MinIO"
 ```
 
 `dimensions` is the length of the vectors the model returns; okb checks it when a knowledge base is created. Models that can shorten their vectors (OpenAI `text-embedding-3`, Gemini, Cohere v4, Voyage, Jina, Qwen3) return a smaller size when the entry sets `request_dimensions = true`. Models that need an instruction before queries or documents (nomic, e5, Qwen3) take `query_prefix` and `document_prefix`.
+
+An S3 connection without key variables uses botocore's default chain (profiles, instance roles); `region`, `ca_bundle` and `session_token_env` (for temporary keys) are optional. Users pick a connection by its id and display name, and never see its endpoint or keys.
 
 See [`okb.example.toml`](okb.example.toml) for a complete example with Ollama, Cohere and reranking.
 
@@ -176,10 +184,11 @@ After the first release, in rough order of priority:
 ```
 src/okb/
   core/                 domain types, errors and ports (Protocols); no I/O, no framework
-  config.py             the config file (catalog of models and stores)
+  config.py             the config file (catalog of models, stores and S3 connections)
   control_plane/        one package per feature:
     catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
     knowledge_bases/      service.py  http.py  postgres.py (app database repository)
+    data_sources/         service.py  http.py  postgres.py
     app_db.py             app database connection and migrations (migrations/*.sql)
   query/                retrieval: hybrid search, reranking, filters
   ingest/               ingestion pipeline
@@ -192,7 +201,7 @@ src/okb/
   cli.py                the `okb` command
 tests/                  mirrors src/okb
 ui/                     web UI (Vue 3, Naive UI)
-  src/features/<name>/  one folder per feature: api, pages, rules, routes
+  src/features/<name>/  one folder per feature: api, components, pages, rules, routes
   src/shared/           the typed API client generated from ui/openapi.json
 ```
 

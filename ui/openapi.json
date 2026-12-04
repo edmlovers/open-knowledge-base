@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "okb control plane",
-    "description": "Manage knowledge bases and read the model catalog.",
+    "description": "Manage knowledge bases and their data sources, and read the model catalog.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -145,6 +145,309 @@
         }
       }
     },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources": {
+      "post": {
+        "tags": [
+          "data-sources"
+        ],
+        "summary": "Adds a data source to a knowledge base.",
+        "description": "Checks that the bucket can be listed (under each prefix) through the chosen S3 connection. Nothing is synced until a sync is started.",
+        "operationId": "createDataSource",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, or the bucket cannot be listed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The knowledge base already has a data source of that name, or is not active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "data-sources"
+        ],
+        "summary": "Lists a knowledge base's data sources, oldest first.",
+        "operationId": "listDataSources",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The data sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSourceList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}": {
+      "get": {
+        "tags": [
+          "data-sources"
+        ],
+        "summary": "Gets one data source.",
+        "operationId": "getDataSource",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSource"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "data-sources"
+        ],
+        "summary": "Replaces a data source's settings.",
+        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation.",
+        "operationId": "updateDataSource",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, or the bucket cannot be listed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The knowledge base already has a data source of that name or is not active, or the data source is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "data-sources"
+        ],
+        "summary": "Deletes a data source.",
+        "description": "Removes the data source only: its chunks stay in the vector store for now, whatever its `dataDeletionPolicy`.",
+        "operationId": "deleteDataSource",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The data source is gone"
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/embedding-models": {
       "get": {
         "tags": [
@@ -207,10 +510,53 @@
           }
         }
       }
+    },
+    "/v1/s3-connections": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lists the S3 connections a data source can read from.",
+        "description": "Only ids and names: endpoints and credentials stay in the config file.",
+        "operationId": "listS3Connections",
+        "responses": {
+          "200": {
+            "description": "The declared S3 connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3ConnectionList"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "BucketName": {
+        "type": "string",
+        "description": "3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires."
+      },
+      "ChunkingConfiguration": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FixedSizeChunkingConfiguration"
+          },
+          {
+            "$ref": "#/components/schemas/NoChunkingConfiguration"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "chunkingStrategy",
+          "mapping": {
+            "FIXED_SIZE": "#/components/schemas/FixedSizeChunkingConfiguration",
+            "NONE": "#/components/schemas/NoChunkingConfiguration"
+          }
+        }
+      },
       "CreateKnowledgeBaseConfiguration": {
         "properties": {
           "vectorKnowledgeBaseConfiguration": {
@@ -230,7 +576,7 @@
             "$ref": "#/components/schemas/KnowledgeBaseName"
           },
           "description": {
-            "$ref": "#/components/schemas/KnowledgeBaseDescription"
+            "$ref": "#/components/schemas/Description"
           },
           "knowledgeBaseConfiguration": {
             "$ref": "#/components/schemas/CreateKnowledgeBaseConfiguration"
@@ -292,6 +638,181 @@
           "embeddingModelId"
         ],
         "title": "CreateVectorKnowledgeBaseConfiguration"
+      },
+      "DataDeletionPolicy": {
+        "type": "string",
+        "enum": [
+          "DELETE",
+          "RETAIN"
+        ],
+        "title": "DataDeletionPolicy",
+        "description": "What happens to a data source's chunks when it is deleted."
+      },
+      "DataSource": {
+        "properties": {
+          "knowledgeBaseId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Knowledgebaseid"
+          },
+          "dataSourceId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Datasourceid"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DataSourceStatus"
+          },
+          "dataSourceConfiguration": {
+            "$ref": "#/components/schemas/DataSourceConfiguration"
+          },
+          "vectorIngestionConfiguration": {
+            "$ref": "#/components/schemas/VectorIngestionConfiguration"
+          },
+          "dataDeletionPolicy": {
+            "$ref": "#/components/schemas/DataDeletionPolicy"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "knowledgeBaseId",
+          "dataSourceId",
+          "name",
+          "description",
+          "status",
+          "dataSourceConfiguration",
+          "vectorIngestionConfiguration",
+          "dataDeletionPolicy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "title": "DataSource"
+      },
+      "DataSourceConfiguration": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/DataSourceType",
+            "default": "S3"
+          },
+          "s3Configuration": {
+            "$ref": "#/components/schemas/S3Configuration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "s3Configuration"
+        ],
+        "title": "DataSourceConfiguration",
+        "description": "Mirrors Bedrock's `dataSourceConfiguration`. v1 knows only S3."
+      },
+      "DataSourceList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DataSource"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "Oldest first."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "DataSourceList"
+      },
+      "DataSourceName": {
+        "type": "string",
+        "pattern": "^([0-9a-zA-Z][_-]?){1,100}$",
+        "description": "Letters and digits, each optionally followed by a single `-` or `_`; up to 100 letters and digits. Unique within the knowledge base."
+      },
+      "DataSourceRequest": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/DataSourceName"
+          },
+          "description": {
+            "$ref": "#/components/schemas/Description"
+          },
+          "dataSourceConfiguration": {
+            "$ref": "#/components/schemas/DataSourceConfiguration"
+          },
+          "vectorIngestionConfiguration": {
+            "$ref": "#/components/schemas/VectorIngestionConfiguration",
+            "description": "How documents are parsed and chunked. A change re-indexes every document on the next sync."
+          },
+          "dataDeletionPolicy": {
+            "$ref": "#/components/schemas/DataDeletionPolicy",
+            "description": "Whether deleting the data source also deletes its chunks from the vector store.",
+            "default": "DELETE"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "dataSourceConfiguration"
+        ],
+        "title": "DataSourceRequest",
+        "description": "Every setting of a data source. An update replaces all of them."
+      },
+      "DataSourceStatus": {
+        "type": "string",
+        "enum": [
+          "AVAILABLE",
+          "DELETING",
+          "DELETE_UNSUCCESSFUL"
+        ],
+        "title": "DataSourceStatus",
+        "description": "Bedrock's data source statuses."
+      },
+      "DataSourceType": {
+        "type": "string",
+        "enum": [
+          "S3"
+        ],
+        "title": "DataSourceType"
+      },
+      "Description": {
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 200
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Up to 200 characters. A blank description is no description."
       },
       "EmbeddingModel": {
         "properties": {
@@ -383,6 +904,45 @@
         "title": "FieldMapping",
         "description": "The table's columns for okb's fields, as in Bedrock's RDS field mapping."
       },
+      "FixedSizeChunking": {
+        "properties": {
+          "maxTokens": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 1.0,
+            "title": "Maxtokens",
+            "description": "Tokens per chunk.",
+            "default": 300
+          },
+          "overlapPercentage": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 0.0,
+            "title": "Overlappercentage",
+            "description": "Share of each chunk repeated in the next one.",
+            "default": 20
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FixedSizeChunking"
+      },
+      "FixedSizeChunkingConfiguration": {
+        "properties": {
+          "chunkingStrategy": {
+            "type": "string",
+            "const": "FIXED_SIZE",
+            "title": "Chunkingstrategy",
+            "default": "FIXED_SIZE"
+          },
+          "fixedSizeChunkingConfiguration": {
+            "$ref": "#/components/schemas/FixedSizeChunking"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FixedSizeChunkingConfiguration"
+      },
       "KnowledgeBase": {
         "properties": {
           "knowledgeBaseId": {
@@ -456,18 +1016,6 @@
         ],
         "title": "KnowledgeBaseConfiguration"
       },
-      "KnowledgeBaseDescription": {
-        "anyOf": [
-          {
-            "type": "string",
-            "maxLength": 200
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Up to 200 characters. A blank description is no description."
-      },
       "KnowledgeBaseList": {
         "properties": {
           "items": {
@@ -500,6 +1048,39 @@
           "FAILED"
         ],
         "title": "KnowledgeBaseStatus"
+      },
+      "NoChunkingConfiguration": {
+        "properties": {
+          "chunkingStrategy": {
+            "type": "string",
+            "const": "NONE",
+            "title": "Chunkingstrategy",
+            "default": "NONE"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NoChunkingConfiguration",
+        "description": "Each document is one chunk."
+      },
+      "ParsingConfiguration": {
+        "properties": {
+          "parsingStrategy": {
+            "$ref": "#/components/schemas/ParsingStrategy",
+            "default": "NATIVE"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ParsingConfiguration",
+        "description": "Per data source. Mirrors Bedrock's `parsingConfiguration`."
+      },
+      "ParsingStrategy": {
+        "type": "string",
+        "enum": [
+          "NATIVE"
+        ],
+        "title": "ParsingStrategy"
       },
       "RerankModel": {
         "properties": {
@@ -537,6 +1118,76 @@
         ],
         "title": "RerankModelList"
       },
+      "S3Configuration": {
+        "properties": {
+          "connectionId": {
+            "type": "string",
+            "title": "Connectionid",
+            "description": "Where the bucket is: an id from `GET /v1/s3-connections`."
+          },
+          "bucketName": {
+            "$ref": "#/components/schemas/BucketName"
+          },
+          "inclusionPrefixes": {
+            "items": {
+              "$ref": "#/components/schemas/S3Prefix"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Inclusionprefixes",
+            "description": "Only objects whose keys start with one of these are ingested. Empty: the whole bucket."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connectionId",
+          "bucketName"
+        ],
+        "title": "S3Configuration",
+        "description": "Where the documents are. The connection, declared by the admin in the\nconfig file, holds the endpoint and credentials; nothing secret is stored\nwith the data source."
+      },
+      "S3Connection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "displayName"
+        ],
+        "title": "S3Connection"
+      },
+      "S3ConnectionList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/S3Connection"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "S3ConnectionList"
+      },
+      "S3Prefix": {
+        "type": "string",
+        "maxLength": 1024,
+        "minLength": 1
+      },
       "SearchType": {
         "type": "string",
         "enum": [
@@ -570,6 +1221,21 @@
         ],
         "title": "StorageConfiguration",
         "description": "Fixed at creation."
+      },
+      "VectorIngestionConfiguration": {
+        "properties": {
+          "chunkingConfiguration": {
+            "$ref": "#/components/schemas/ChunkingConfiguration",
+            "description": "Defaults to fixed-size chunks of 300 tokens with 20% overlap."
+          },
+          "parsingConfiguration": {
+            "$ref": "#/components/schemas/ParsingConfiguration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VectorIngestionConfiguration",
+        "description": "Mirrors Bedrock's `vectorIngestionConfiguration`. Changing it makes the\nnext sync re-index every document of the data source."
       },
       "VectorKnowledgeBaseConfiguration": {
         "properties": {
@@ -659,6 +1325,10 @@
     {
       "name": "knowledge-bases",
       "description": "Knowledge bases and where their chunks are stored"
+    },
+    {
+      "name": "data-sources",
+      "description": "Where a knowledge base's documents come from"
     },
     {
       "name": "catalog",

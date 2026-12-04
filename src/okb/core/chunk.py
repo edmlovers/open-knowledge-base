@@ -13,17 +13,19 @@ from okb.core.parse import ParsedDocument
 from okb.core.schema import ApiModel
 
 
-class FixedSizeChunking(ApiModel):
-    max_tokens: int = Field(default=300, ge=1)
-    overlap_percentage: int = Field(default=20, ge=0, le=99)
+class FixedSizeChunking(ApiModel, frozen=True):
+    max_tokens: int = Field(default=300, ge=1, le=8192, description="Tokens per chunk.")
+    overlap_percentage: int = Field(
+        default=20, ge=0, le=99, description="Share of each chunk repeated in the next one."
+    )
 
 
-class FixedSizeChunkingConfiguration(ApiModel):
+class FixedSizeChunkingConfiguration(ApiModel, frozen=True):
     chunking_strategy: Literal["FIXED_SIZE"] = "FIXED_SIZE"
     fixed_size_chunking_configuration: FixedSizeChunking = Field(default_factory=FixedSizeChunking)
 
 
-class NoChunkingConfiguration(ApiModel):
+class NoChunkingConfiguration(ApiModel, frozen=True):
     """Each document is one chunk."""
 
     chunking_strategy: Literal["NONE"] = "NONE"

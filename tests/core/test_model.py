@@ -1,10 +1,10 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from okb.core.model import KnowledgeBaseDescription, KnowledgeBaseName
+from okb.core.model import Description, KnowledgeBaseName
 
 names: TypeAdapter[str] = TypeAdapter(KnowledgeBaseName)
-descriptions: TypeAdapter[str | None] = TypeAdapter(KnowledgeBaseDescription)
+descriptions: TypeAdapter[str | None] = TypeAdapter(Description)
 
 
 @pytest.mark.parametrize("name", ["a", "kb1", "knowledge-base-x1y2z", "a_b-c", "a-", "x" * 100])

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Read-only: a knowledge base's embedding model and storage are fixed at
-// creation, so nothing here offers to edit them.
+// The knowledge base itself is read-only: its embedding model and storage are
+// fixed at creation. Its data sources can be added, edited and deleted here.
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import {
@@ -18,6 +18,7 @@ import {
   NText,
 } from 'naive-ui'
 import { useEmbeddingModels, useVectorStores } from '@/features/catalog/api'
+import DataSourcesCard from '@/features/data-sources/components/DataSourcesCard.vue'
 import { useKnowledgeBase } from '../api'
 import { formatDate, searchTypeLabel, statusLabel } from '../labels'
 
@@ -88,6 +89,8 @@ const storeName = computed(() => {
         <NDescriptionsItem label="Last updated">{{ formatDate(kb.updatedAt) }}</NDescriptionsItem>
       </NDescriptions>
     </NCard>
+
+    <DataSourcesCard :knowledge-base-id="kb.knowledgeBaseId" :editable="kb.status === 'ACTIVE'" />
 
     <NCard title="Embeddings model" class="section">
       <NText depth="3" class="hint">Fixed when the knowledge base was created.</NText>

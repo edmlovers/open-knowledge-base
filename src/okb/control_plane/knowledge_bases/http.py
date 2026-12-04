@@ -9,16 +9,14 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
-from okb.control_plane.http import error_responses
+from okb.control_plane.http import KnowledgeBaseIdParam, error_responses
 from okb.control_plane.knowledge_bases.service import CreateKnowledgeBase, KnowledgeBaseService
 from okb.core import model
-from okb.core.errors import NotFoundError
-from okb.core.ids import KnowledgeBaseId
 from okb.core.model import (
-    KnowledgeBaseDescription,
+    Description,
     KnowledgeBaseName,
     KnowledgeBaseStatus,
     SearchType,
@@ -73,7 +71,7 @@ class CreateStorageConfiguration(ApiModel):
 
 class CreateKnowledgeBaseRequest(ApiModel):
     name: KnowledgeBaseName
-    description: KnowledgeBaseDescription = None
+    description: Description = None
     knowledge_base_configuration: CreateKnowledgeBaseConfiguration
     storage_configuration: CreateStorageConfiguration
     default_search_type: SearchType = Field(
@@ -216,15 +214,5 @@ async def list_knowledge_bases(service: Service) -> KnowledgeBaseList:
     response_description="The knowledge base",
     responses=error_responses((HTTPStatus.NOT_FOUND, "No such knowledge base")),
 )
-async def get_knowledge_base(
-    knowledge_base_id: Annotated[
-        str, Path(alias="knowledgeBaseId", description="The knowledge base id")
-    ],
-    service: Service,
-) -> KnowledgeBase:
-    try:
-        kb_id = KnowledgeBaseId(uuid.UUID(knowledge_base_id))
-    except ValueError:
-        # Something that is not a knowledge base id names no knowledge base.
-        raise NotFoundError(f"knowledge base {knowledge_base_id!r}") from None
+async def get_knowledge_base(kb_id: KnowledgeBaseIdParam, service: Service) -> KnowledgeBase:
     return KnowledgeBase.of(await service.get(kb_id))
