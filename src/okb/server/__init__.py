@@ -18,15 +18,19 @@ import signal
 import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import uvicorn
+from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 
 import okb
 from okb.adapters import providers
+from okb.adapters.parsers import NativeParsers
 from okb.adapters.sources.s3 import S3Access
+from okb.adapters.tokenizers import Cl100kTokenizer
 from okb.adapters.vector_stores import pgvector
 from okb.config import AppConfig
 from okb.control_plane.app_db import AppDb
@@ -35,6 +39,12 @@ from okb.control_plane.catalog.service import CatalogService
 from okb.control_plane.data_sources import http as data_sources_http
 from okb.control_plane.data_sources.postgres import PgDataSources
 from okb.control_plane.data_sources.service import DataSourceService
+from okb.control_plane.documents import http as documents_http
+from okb.control_plane.documents.postgres import PgDocuments
+from okb.control_plane.documents.service import DocumentService
+from okb.control_plane.ingestion_jobs import http as ingestion_jobs_http
+from okb.control_plane.ingestion_jobs.postgres import PgIngestionJobs
+from okb.control_plane.ingestion_jobs.service import IngestionJobService
 from okb.control_plane.knowledge_bases import http as knowledge_bases_http
 from okb.control_plane.knowledge_bases.postgres import PgKnowledgeBases
 from okb.control_plane.knowledge_bases.service import (
@@ -43,6 +53,7 @@ from okb.control_plane.knowledge_bases.service import (
 )
 from okb.core.errors import ConfigError, StorageError
 from okb.core.vector import VectorStoreCapabilities
+from okb.ingest.workflow import SyncDeps, sync_workflows
 from okb.server import errors
 from okb.server.bootstrap import app_db_url, pgvector_store
 
@@ -52,6 +63,10 @@ VECTOR_STORE_CAPABILITIES: dict[str, VectorStoreCapabilities] = {
     "pgvector": pgvector.CAPABILITIES,
 }
 """What each vector store adapter supports, by config `kind`."""
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def check(config: AppConfig) -> None:
@@ -64,7 +79,8 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     """The whole server. URLs and secrets are read from `env` now; nothing
     connects until the app starts, when it also refuses to run on an app
     database that is not migrated."""
-    app_db = AppDb(app_db_url(config, env))
+    db_url = app_db_url(config, env)
+    app_db = AppDb(db_url)
     vector_stores = {
         store_id: pgvector_store(config, store_id, env) for store_id in config.vector_stores
     }
@@ -80,6 +96,17 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
             for store in vector_stores.values():
                 await store.open()
                 stack.push_async_callback(store.close)
+            # Last: launching resumes the sync jobs a stop interrupted, which
+            # need everything above. Launched on this event loop, DBOS runs
+            # them here, where the connection pools live.
+            sync_workflows.bind(sync_deps)
+            # DBOS logs every schema migration and its own console's address at
+            # INFO; okb reports its own progress.
+            DBOS(config={"name": "okb", "system_database_url": db_url, "log_level": "WARNING"})
+            stack.callback(DBOS.destroy)
+            DBOS.launch()
+            await sync_workflows.register_queue(config.ingestion.concurrent_documents)
+            await sync_workflows.reconcile()
             yield
 
     app = FastAPI(
@@ -95,6 +122,14 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
             {
                 "name": data_sources_http.TAG,
                 "description": "Where a knowledge base's documents come from",
+            },
+            {
+                "name": ingestion_jobs_http.TAG,
+                "description": "Syncs of a data source, run in the background",
+            },
+            {
+                "name": documents_http.TAG,
+                "description": "What syncs found in a data source, and how indexing went",
             },
             {
                 "name": catalog_http.TAG,
@@ -116,13 +151,43 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
         vector_stores=vector_stores,
         repository=knowledge_bases,
     )
+    data_sources = PgDataSources(app_db.pool)
+    documents = PgDocuments(app_db.pool)
+    jobs = PgIngestionJobs(app_db.pool)
+    s3 = S3Access.from_config(config, env)
     app.state.data_sources = DataSourceService(
         knowledge_bases=knowledge_bases,
-        repository=PgDataSources(app_db.pool),
-        source_access=S3Access.from_config(config, env),
+        repository=data_sources,
+        jobs=jobs,
+        runner=sync_workflows,
+        source_access=s3,
+    )
+    sync_deps = SyncDeps(
+        knowledge_bases=knowledge_bases,
+        data_sources=data_sources,
+        documents=documents,
+        jobs=jobs,
+        sources=s3,
+        parsers=NativeParsers(),
+        tokenizer=Cl100kTokenizer(),
+        embedders=embedders,
+        vector_stores=vector_stores,
+        clock=utc_now,
+    )
+    app.state.ingestion_jobs = IngestionJobService(
+        knowledge_bases=knowledge_bases,
+        data_sources=data_sources,
+        repository=jobs,
+        documents=documents,
+        runner=sync_workflows,
+    )
+    app.state.documents = DocumentService(
+        knowledge_bases=knowledge_bases, data_sources=data_sources, repository=documents
     )
     app.include_router(knowledge_bases_http.router, prefix="/v1")
     app.include_router(data_sources_http.router, prefix="/v1")
+    app.include_router(ingestion_jobs_http.router, prefix="/v1")
+    app.include_router(documents_http.router, prefix="/v1")
     app.include_router(catalog_http.router, prefix="/v1")
     errors.install(app)
 

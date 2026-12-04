@@ -84,3 +84,12 @@ class Parser(Protocol):
         ...
 
     def parse(self, document: ParseInput) -> ParsedDocument: ...
+
+
+class ParserRegistry(Protocol):
+    """Picks the parser for a document."""
+
+    def parser_for(self, uri: str) -> Parser | None:
+        """The parser for the document's file extension, or `None` when the
+        format is not supported."""
+        ...

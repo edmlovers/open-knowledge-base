@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -162,8 +163,9 @@ class S3Server:
             f'ca_bundle = "{self.ca_bundle}"\n'
         )
 
-    def create_bucket(self, name: str) -> None:
-        client = botocore_session().create_client(
+    def client(self) -> Any:
+        """A synchronous botocore client, for test setup."""
+        return botocore_session().create_client(
             "s3",
             endpoint_url=self.endpoint_url,
             region_name="us-east-1",
@@ -171,7 +173,20 @@ class S3Server:
             aws_secret_access_key=self.secret_key,
             verify=self.ca_bundle,
         )
-        client.create_bucket(Bucket=name)  # type: ignore[attr-defined]  # untyped botocore
+
+    def create_bucket(self, name: str) -> None:
+        self.client().create_bucket(Bucket=name)
+
+    def put(self, bucket: str, objects: dict[str, str | bytes]) -> None:
+        client = self.client()
+        for key, body in objects.items():
+            data = body.encode() if isinstance(body, str) else body
+            client.put_object(Bucket=bucket, Key=key, Body=data)
+
+    def delete(self, bucket: str, *keys: str) -> None:
+        client = self.client()
+        for key in keys:
+            client.delete_object(Bucket=bucket, Key=key)
 
 
 @pytest.fixture(scope="session")
@@ -234,7 +249,13 @@ class StubEmbedder:
     status: int = 200
     body: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    delay: float = 0
+    """Seconds each request takes."""
     requests: list[dict[str, Any]] = field(default_factory=list)
+    in_flight: int = 0
+    most_in_flight: int = 0
+    """The most requests it served at once."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 @pytest.fixture
@@ -247,7 +268,13 @@ def stub_embedder() -> Iterator[StubEmbedder]:
             request = json.loads(self.rfile.read(length))
             request["authorization"] = self.headers.get("Authorization")
             request["path"] = self.path
-            stub.requests.append(request)
+            with stub.lock:
+                stub.requests.append(request)
+                stub.in_flight += 1
+                stub.most_in_flight = max(stub.most_in_flight, stub.in_flight)
+            time.sleep(stub.delay)
+            with stub.lock:
+                stub.in_flight -= 1
             if stub.status == 200:
                 data = [
                     {"index": i, "embedding": [0.5] * stub.dimensions}

@@ -131,7 +131,14 @@ class VectorStore(Protocol):
     async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]: ...
 
     async def document_versions(
-        self, index: IndexRef, data_source_id: DataSourceId
+        self,
+        index: IndexRef,
+        data_source_id: DataSourceId,
+        *,
+        after: DocumentId | None = None,
+        limit: int = 1000,
     ) -> list[StoredDocumentVersion]:
-        """Lists the document versions stored for a data source."""
+        """The document versions stored for a data source, by document id,
+        starting after `after`: at most `limit` documents, each with all its
+        versions."""
         ...

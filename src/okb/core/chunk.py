@@ -52,6 +52,20 @@ class TextChunk:
     """Last page the chunk spans, when known."""
 
 
+class Tokenizer(Protocol):
+    """Splits text into tokens, for chunk sizes counted in tokens."""
+
+    @property
+    def name(self) -> str:
+        """Short stable name (`"cl100k_base"`), part of the config hash."""
+        ...
+
+    def token_starts(self, text: str) -> list[int]:
+        """Where each token starts in `text`, as character offsets in
+        ascending order."""
+        ...
+
+
 class Chunker(Protocol):
     @property
     def name(self) -> str:

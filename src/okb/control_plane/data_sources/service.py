@@ -3,12 +3,13 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from okb.core.errors import ConflictError, NotFoundError
+from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
 from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id
+from okb.core.ingestion import IngestionRunner
 from okb.core.model import (
     DataDeletionPolicy,
     DataSource,
@@ -16,6 +17,7 @@ from okb.core.model import (
     DataSourceName,
     DataSourceStatus,
     Description,
+    IngestionJob,
     KnowledgeBaseStatus,
     VectorIngestionConfiguration,
 )
@@ -25,16 +27,24 @@ from okb.core.source import SourceAccess
 log = logging.getLogger(__name__)
 
 
+class RunningJobs(Protocol):
+    """The part of `IngestionJobRepository` the data sources need."""
+
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None: ...
+
+
 class DataSourceSettings(BaseModel, frozen=True, extra="forbid"):
     """Everything a user sets on a data source, on creation and on every update.
-    An invalid name, bucket or chunking configuration cannot be built."""
+    An invalid name, bucket or chunking configuration cannot be built.
+
+    `vector_ingestion` is fixed when the data source is created (as in
+    Bedrock): an update may repeat it or leave it out, not change it."""
 
     name: DataSourceName
     configuration: DataSourceConfiguration
     description: Description = None
-    vector_ingestion: VectorIngestionConfiguration = Field(
-        default_factory=VectorIngestionConfiguration
-    )
+    vector_ingestion: VectorIngestionConfiguration | None = None
+    """`None`: the default on creation, unchanged on update."""
     data_deletion_policy: DataDeletionPolicy = DataDeletionPolicy.DELETE
 
 
@@ -48,11 +58,15 @@ class DataSourceService:
         *,
         knowledge_bases: KnowledgeBaseRepository,
         repository: DataSourceRepository,
+        jobs: RunningJobs,
+        runner: IngestionRunner,
         source_access: SourceAccess,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._knowledge_bases = knowledge_bases
         self._repository = repository
+        self._jobs = jobs
+        self._runner = runner
         self._source_access = source_access
         self._clock = clock
 
@@ -69,6 +83,7 @@ class DataSourceService:
             created_at=now,
             updated_at=now,
             **_fields(settings),
+            vector_ingestion=settings.vector_ingestion or VectorIngestionConfiguration(),
         )
         await self._repository.insert(ds)
         log.info("data source %s created in knowledge base %s: name=%s", ds.id, kb_id, ds.name)
@@ -86,16 +101,29 @@ class DataSourceService:
     async def update(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, settings: DataSourceSettings
     ) -> DataSource:
-        """Replaces every setting. The new settings apply from the next sync; a
-        changed parsing or chunking configuration re-indexes every document then.
+        """Replaces every setting but the parsing and chunking configuration,
+        which cannot change: documents are indexed with it once, and changing
+        it means a new data source. The new settings apply from the next sync.
 
         The location is checked again only when it changed.
         """
         await self._writable_knowledge_base(kb_id)
         current = await self._existing(kb_id, ds_id)
-        if current.status is not DataSourceStatus.AVAILABLE:
+        # A data source whose deletion failed can change, so that a policy of
+        # `RETAIN` lets the next deletion skip what failed (as in Bedrock).
+        if current.status is DataSourceStatus.DELETING:
             raise ConflictError(f"data source {ds_id} is being deleted")
+        if settings.vector_ingestion not in (None, current.vector_ingestion):
+            raise InvalidInputError(
+                "the parsing and chunking configuration of a data source cannot change; "
+                "create a new data source with the new configuration, then delete this one"
+            )
         if settings.configuration != current.configuration:
+            if await self._jobs.running(ds_id) is not None:
+                # The sync lists one location and would fetch from the other.
+                raise ConflictError(
+                    f"data source {ds_id} is being synced; stop the sync before moving it"
+                )
             await self._source_access.check(settings.configuration)
         updated = current.model_copy(update={**_fields(settings), "updated_at": self._clock()})
         if not await self._repository.update(updated):
@@ -103,13 +131,26 @@ class DataSourceService:
         log.info("data source %s updated", ds_id)
         return updated
 
-    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> None:
-        """Removes the record only. The data source's chunks stay in the vector
-        store whatever its `dataDeletionPolicy`, until deletion honours it."""
+    async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> DataSource:
+        """Marks it `DELETING` and deletes it in the background: its chunks
+        (unless its `dataDeletionPolicy` is `RETAIN`), then the record with its
+        jobs and documents. Deleting one being deleted changes nothing; one
+        left `DELETE_UNSUCCESSFUL` is deleted again.
+
+        Refused while a sync of it runs, atomically: a sync cannot start in
+        between either."""
         await self._knowledge_base(kb_id)
-        if not await self._repository.delete(kb_id, ds_id):
-            raise NotFoundError(f"data source {ds_id}")
-        log.info("data source %s deleted from knowledge base %s", ds_id, kb_id)
+        ds, started = await self._repository.begin_delete(kb_id, ds_id, self._clock())
+        if started:
+            try:
+                await self._runner.delete_data_source(ds)
+            except BaseException:
+                await self._repository.set_status(
+                    ds_id, DataSourceStatus.DELETE_UNSUCCESSFUL, self._clock()
+                )
+                raise
+            log.info("data source %s of knowledge base %s: deleting", ds_id, kb_id)
+        return ds
 
     async def _knowledge_base(self, kb_id: KnowledgeBaseId) -> KnowledgeBaseStatus:
         kb = await self._knowledge_bases.get(kb_id)
@@ -133,5 +174,6 @@ class DataSourceService:
 
 
 def _fields(settings: DataSourceSettings) -> dict[str, Any]:
-    """The settings as `DataSource` fields, which share their names."""
-    return dict(settings)
+    """The settings as `DataSource` fields, which share their names, but for
+    `vector_ingestion`, which only creation sets."""
+    return {k: v for k, v in settings if k != "vector_ingestion"}

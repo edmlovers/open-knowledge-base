@@ -7,7 +7,6 @@ import {
   NAlert,
   NButton,
   NCard,
-  NDynamicInput,
   NForm,
   NFormItem,
   NGrid,
@@ -26,12 +25,11 @@ import {
   DEFAULT_MAX_TOKENS,
   DEFAULT_OVERLAP,
   DESCRIPTION_MAX,
-  MAX_PREFIXES,
   MAX_OVERLAP,
   MAX_TOKENS_LIMIT,
   bucketError,
   nameError,
-  prefixesError,
+  prefixError,
 } from '../rules'
 
 const props = defineProps<{
@@ -55,7 +53,7 @@ function initialState() {
     name: ds?.name ?? `data-source-${Math.random().toString(36).slice(2, 7)}`,
     description: ds?.description ?? '',
     bucketName: s3?.bucketName ?? '',
-    inclusionPrefixes: [...(s3?.inclusionPrefixes ?? [])],
+    inclusionPrefix: s3?.inclusionPrefixes?.[0] ?? '',
     connectionId: (s3?.connectionId ?? null) as string | null,
     parsingStrategy: ds?.vectorIngestionConfiguration.parsingConfiguration?.parsingStrategy ?? 'NATIVE',
     chunkingStrategy: (chunking?.chunkingStrategy ?? 'FIXED_SIZE') as Chunking,
@@ -70,7 +68,7 @@ const {
   name,
   description,
   bucketName,
-  inclusionPrefixes,
+  inclusionPrefix,
   connectionId,
   parsingStrategy,
   chunkingStrategy,
@@ -79,18 +77,20 @@ const {
   dataDeletionPolicy,
 } = toRefs(reactive(initialState()))
 const touched = reactive({ name: false, bucket: false })
+/** Parsing and chunking are fixed once the data source exists. */
+const editing = props.initial !== undefined
 
 const errors = computed(() => ({
   name: touched.name ? nameError(name.value) : undefined,
   bucket: touched.bucket ? bucketError(bucketName.value) : undefined,
-  prefixes: prefixesError(inclusionPrefixes.value),
+  prefix: prefixError(inclusionPrefix.value),
 }))
 
 const valid = computed(
   () =>
     nameError(name.value) === undefined &&
     bucketError(bucketName.value) === undefined &&
-    errors.value.prefixes === undefined &&
+    errors.value.prefix === undefined &&
     connectionId.value !== null &&
     (chunkingStrategy.value === 'NONE' ||
       (maxTokens.value !== null && overlapPercentage.value !== null)),
@@ -120,10 +120,10 @@ function submit() {
       s3Configuration: {
         connectionId: connectionId.value,
         bucketName: bucketName.value,
-        inclusionPrefixes: [...inclusionPrefixes.value],
+        inclusionPrefixes: inclusionPrefix.value ? [inclusionPrefix.value] : [],
       },
     },
-    vectorIngestionConfiguration: {
+    vectorIngestionConfiguration: editing ? undefined : {
       parsingConfiguration: { parsingStrategy: parsingStrategy.value },
       chunkingConfiguration:
         chunkingStrategy.value === 'NONE'
@@ -195,30 +195,27 @@ function submit() {
         <NInput v-model:value="bucketName" placeholder="my-docs" @blur="touched.bucket = true" />
       </NFormItem>
       <NFormItem
-        label="Inclusion prefixes - optional"
-        :validation-status="errors.prefixes ? 'error' : undefined"
-        :feedback="errors.prefixes ?? 'Only objects under these prefixes are ingested. None: the whole bucket.'"
+        label="Inclusion prefix - optional"
+        :validation-status="errors.prefix ? 'error' : undefined"
+        :feedback="errors.prefix ?? 'Only objects under this prefix are ingested. Empty: the whole bucket.'"
       >
-        <NDynamicInput
-          v-model:value="inclusionPrefixes"
-          :max="MAX_PREFIXES"
-          placeholder="docs/"
-          :on-create="() => ''"
-        >
-          <template #create-button-default>Add prefix</template>
-        </NDynamicInput>
+        <NInput v-model:value="inclusionPrefix" placeholder="docs/" />
       </NFormItem>
     </NCard>
 
     <NCard title="Parsing and chunking" class="section">
       <NText depth="3" class="hint">
-        Changing these re-indexes every document of the data source on the next sync.
+        <template v-if="editing">
+          These cannot change. To parse or chunk differently, create a new data source with the
+          new settings, then delete this one.
+        </template>
+        <template v-else>These cannot change once the data source is created.</template>
       </NText>
       <NFormItem label="Parsing strategy">
-        <NSelect v-model:value="parsingStrategy" :options="parsingOptions" />
+        <NSelect v-model:value="parsingStrategy" :options="parsingOptions" :disabled="editing" />
       </NFormItem>
       <NFormItem label="Chunking strategy">
-        <NRadioGroup v-model:value="chunkingStrategy">
+        <NRadioGroup v-model:value="chunkingStrategy" :disabled="editing">
           <NSpace vertical>
             <NRadio value="FIXED_SIZE">Fixed-size chunking</NRadio>
             <NRadio value="NONE">No chunking: each document is one chunk</NRadio>
@@ -227,10 +224,20 @@ function submit() {
       </NFormItem>
       <NGrid v-if="chunkingStrategy === 'FIXED_SIZE'" :cols="2" :x-gap="16">
         <NGi><NFormItem label="Max tokens per chunk">
-          <NInputNumber v-model:value="maxTokens" :min="1" :max="MAX_TOKENS_LIMIT" />
+          <NInputNumber
+            v-model:value="maxTokens"
+            :min="1"
+            :max="MAX_TOKENS_LIMIT"
+            :disabled="editing"
+          />
         </NFormItem></NGi>
         <NGi><NFormItem label="Overlap between chunks (%)">
-          <NInputNumber v-model:value="overlapPercentage" :min="0" :max="MAX_OVERLAP" />
+          <NInputNumber
+            v-model:value="overlapPercentage"
+            :min="0"
+            :max="MAX_OVERLAP"
+            :disabled="editing"
+          />
         </NFormItem></NGi>
       </NGrid>
     </NCard>
@@ -238,7 +245,7 @@ function submit() {
     <NCard title="Data deletion policy" class="section">
       <NRadioGroup v-model:value="dataDeletionPolicy">
         <NSpace vertical>
-          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it (from a later release)</NRadio>
+          <NRadio value="DELETE">Delete: remove its chunks from the vector store with it</NRadio>
           <NRadio value="RETAIN">Retain: keep its chunks in the vector store</NRadio>
         </NSpace>
       </NRadioGroup>

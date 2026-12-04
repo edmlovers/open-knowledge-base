@@ -5,28 +5,35 @@ the connection holds the endpoint, region, CA bundle and the names of the
 environment variables with its keys. Without keys, botocore's default chain
 finds credentials (profiles, instance roles, ...).
 
-Planned (sync): list by prefix page by page, the ETag as the document version,
-Bedrock-style `<key>.metadata.json` sidecars.
+A sync lists the data source's prefix page by page and uses the ETag as the
+document version. Bedrock-style `<key>.metadata.json` sidecars are never
+documents.
 """
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
 
 from aiobotocore.config import AioConfig
 from aiobotocore.session import ClientCreatorContext, get_session
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from okb.config import AppConfig, S3ConnectionConfig
-from okb.core.errors import InvalidInputError
-from okb.core.model import DataSourceConfiguration
+from okb.core.errors import InvalidInputError, StorageError
+from okb.core.model import DataSourceConfiguration, S3Configuration
+from okb.core.source import DocumentSource, FetchedObject, ListPage, SourceObject, check_size
 
 if TYPE_CHECKING:
     from types_aiobotocore_s3 import S3Client
 
 log = logging.getLogger(__name__)
+
+METADATA_SUFFIX = ".metadata.json"
+"""Bedrock's sidecar files, which hold a document's metadata."""
 
 DEFAULT_REGION = "us-east-1"
 """When neither the connection nor the environment names one. S3-compatible
@@ -98,10 +105,15 @@ class S3Access:
         *,
         timeout_seconds: float = 5,
         deadline_seconds: float = 15,
+        sync_timeout_seconds: float = 60,
     ) -> None:
-        """`timeout_seconds` bounds each connect and read; `deadline_seconds`
-        the whole check, across prefixes and retries."""
+        """`timeout_seconds` bounds each connect and read of a check;
+        `deadline_seconds` the whole check, across prefixes and retries.
+        `sync_timeout_seconds` bounds each read of a sync, which fetches whole
+        documents."""
         self._connections = dict(connections)
+        self.page_size = 1000
+        """Objects per listing page in a sync; S3 returns at most 1000."""
         self._deadline = deadline_seconds
         # One session: creating one loads botocore's models, which blocks.
         self._session = get_session()
@@ -109,6 +121,12 @@ class S3Access:
             connect_timeout=timeout_seconds,
             read_timeout=timeout_seconds,
             retries={"max_attempts": 2, "mode": "standard"},
+        )
+        # A sync reads whole documents and may wait out a busy service.
+        self._sync_config = AioConfig(
+            connect_timeout=min(10, sync_timeout_seconds),
+            read_timeout=sync_timeout_seconds,
+            retries={"max_attempts": 5, "mode": "standard"},
         )
 
     @classmethod
@@ -122,7 +140,7 @@ class S3Access:
         )
 
     async def check(self, configuration: DataSourceConfiguration) -> None:
-        """Lists at most one object under each prefix (or the bucket): the same
+        """Lists at most one object under the prefix (or the bucket): the same
         permission a sync needs.
 
         Messages name the connection, never its endpoint or variables: users
@@ -133,8 +151,7 @@ class S3Access:
         where = f"bucket {s3.bucket_name!r} on S3 connection {connection.id!r}"
         try:
             async with asyncio.timeout(self._deadline), self._client(connection) as client:
-                for prefix in s3.inclusion_prefixes or [""]:
-                    await client.list_objects_v2(Bucket=s3.bucket_name, Prefix=prefix, MaxKeys=1)
+                await client.list_objects_v2(Bucket=s3.bucket_name, Prefix=s3.prefix, MaxKeys=1)
         except ClientError as e:
             raise _client_error(where, e) from None
         except NoCredentialsError:
@@ -148,6 +165,13 @@ class S3Access:
         except BotoCoreError as e:
             log.warning("S3 connection %r: cannot reach %s: %s", connection.id, where, e)
             raise InvalidInputError(f"cannot reach {where}") from None
+
+    @asynccontextmanager
+    async def open(self, configuration: DataSourceConfiguration) -> AsyncIterator[DocumentSource]:
+        s3 = configuration.s3_configuration
+        connection = self._connection(s3.connection_id)
+        async with self._client(connection, self._sync_config) as client:
+            yield S3Source(client, s3, connection.id, page_size=self.page_size)
 
     def _connection(self, connection_id: str) -> S3Connection:
         connection = self._connections.get(connection_id)
@@ -165,8 +189,10 @@ class S3Access:
             )
         return connection
 
-    def _client(self, connection: S3Connection) -> ClientCreatorContext[S3Client]:
-        config = self._config
+    def _client(
+        self, connection: S3Connection, config: AioConfig | None = None
+    ) -> ClientCreatorContext[S3Client]:
+        config = config or self._config
         if connection.endpoint_url is not None:
             # MinIO and most S3-compatible services want bucket-in-path URLs.
             config = config.merge(AioConfig(s3={"addressing_style": "path"}))
@@ -183,10 +209,86 @@ class S3Access:
         )
 
 
+class S3Source:
+    """The documents under a data source's prefix (or the whole bucket), one
+    listing page at a time. The cursor is S3's continuation token."""
+
+    def __init__(
+        self, client: S3Client, s3: S3Configuration, connection_id: str, *, page_size: int = 1000
+    ) -> None:
+        self._client = client
+        self._page_size = page_size
+        self._bucket = s3.bucket_name
+        self._prefix = s3.prefix
+        self._where = f"bucket {s3.bucket_name!r} on S3 connection {connection_id!r}"
+
+    async def list(self, cursor: str | None) -> ListPage:
+        request: dict[str, Any] = {
+            "Bucket": self._bucket,
+            "Prefix": self._prefix,
+            "MaxKeys": self._page_size,
+        }
+        if cursor is not None:
+            request["ContinuationToken"] = cursor
+        response = await self._call(self._client.list_objects_v2(**request), "list")
+        objects = [
+            SourceObject(
+                uri=f"s3://{self._bucket}/{item['Key']}",
+                version=item.get("ETag", "").strip('"'),
+                size=item.get("Size", 0),
+            )
+            for item in response.get("Contents", [])
+            if not item["Key"].endswith(("/", METADATA_SUFFIX))  # folder markers, sidecars
+        ]
+        truncated = response.get("IsTruncated", False)
+        next_cursor = response.get("NextContinuationToken") if truncated else None
+        return ListPage(objects=objects, next_cursor=next_cursor)
+
+    async def fetch(self, uri: str, *, max_bytes: int) -> FetchedObject:
+        key = self._key(uri)
+        response = await self._call(self._client.get_object(Bucket=self._bucket, Key=key), _READ)
+        async with response["Body"] as body:
+            check_size(response.get("ContentLength", 0), max_bytes)
+            data = await self._call(body.read(), _READ)
+        return FetchedObject(
+            uri=uri,
+            version=response.get("ETag", "").strip('"'),
+            content_type=response.get("ContentType"),
+            data=data,
+        )
+
+    def _key(self, uri: str) -> str:
+        prefix = f"s3://{self._bucket}/"
+        if not uri.startswith(prefix):
+            raise InvalidInputError(f"{uri} is not in {self._where}")
+        return uri.removeprefix(prefix)
+
+    async def _call[T](self, call: Awaitable[T], verb: str) -> T:
+        """`verb`: what the call does to the bucket, for messages."""
+        try:
+            return await call
+        except ClientError as e:
+            if _is_transient(e):
+                # botocore already retried it; the sync retries it later.
+                log.warning("%s is unavailable: %s", self._where, e)
+                raise StorageError(f"{self._where} is unavailable", retryable=True) from None
+            raise _client_error(self._where, e, verb) from None
+        except NoCredentialsError:
+            raise InvalidInputError(
+                f"{self._where}: the connection has no credentials; ask the admin to configure them"
+            ) from None
+        except (BotoCoreError, OSError) as e:
+            log.warning("cannot reach %s: %s", self._where, e)
+            raise StorageError(f"cannot reach {self._where}", retryable=True) from None
+
+
+_READ = "read objects in"
+
 _MESSAGES = {
+    "NoSuchKey": "the document is no longer in {where}",
     "NoSuchBucket": "{where} does not exist",
-    "AccessDenied": "the connection's credentials may not list {where}",
-    "AllAccessDisabled": "the connection's credentials may not list {where}",
+    "AccessDenied": "the connection's credentials may not {verb} {where}",
+    "AllAccessDisabled": "the connection's credentials may not {verb} {where}",
     "InvalidAccessKeyId": "the connection's access key is not valid for {where}",
     "SignatureDoesNotMatch": "the connection's secret key is not valid for {where}",
     "PermanentRedirect": "{where} is in another region than the connection's",
@@ -194,9 +296,21 @@ _MESSAGES = {
 }
 
 
-def _client_error(where: str, error: ClientError) -> InvalidInputError:
+_TRANSIENT_CODES = frozenset(
+    {"SlowDown", "Throttling", "ThrottlingException", "RequestTimeout", "InternalError"}
+)
+
+
+def _is_transient(error: ClientError) -> bool:
+    """Throttling and server-side failures, which may pass."""
+    code = str(error.response.get("Error", {}).get("Code", ""))
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    return code in _TRANSIENT_CODES or status >= HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+def _client_error(where: str, error: ClientError, verb: str = "list") -> InvalidInputError:
     code = str(error.response.get("Error", {}).get("Code", ""))
     template = _MESSAGES.get(code)
     if template is None:
-        return InvalidInputError(f"cannot list {where}: {code or 'unknown error'}")
-    return InvalidInputError(template.format(where=where))
+        return InvalidInputError(f"cannot {verb} {where}: {code or 'unknown error'}")
+    return InvalidInputError(template.format(where=where, verb=verb))

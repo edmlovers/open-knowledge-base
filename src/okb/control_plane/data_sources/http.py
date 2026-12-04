@@ -10,7 +10,7 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
 from okb.control_plane.data_sources.service import DataSourceService, DataSourceSettings
@@ -35,15 +35,17 @@ router = APIRouter(tags=[TAG])
 
 
 class DataSourceRequest(ApiModel):
-    """Every setting of a data source. An update replaces all of them."""
+    """Every setting of a data source. An update replaces all of them but
+    `vectorIngestionConfiguration`, which is fixed at creation."""
 
     name: DataSourceName
     description: Description = None
     data_source_configuration: DataSourceConfiguration
-    vector_ingestion_configuration: VectorIngestionConfiguration = Field(
-        default_factory=VectorIngestionConfiguration,
-        description="How documents are parsed and chunked. A change re-indexes every "
-        "document on the next sync.",
+    vector_ingestion_configuration: VectorIngestionConfiguration | None = Field(
+        default=None,
+        description="How documents are parsed and chunked; the defaults if left out. "
+        "Fixed when the data source is created: an update may repeat it or leave it out. "
+        "To change it, create a new data source and delete this one.",
     )
     data_deletion_policy: DataDeletionPolicy = Field(
         default=DataDeletionPolicy.DELETE,
@@ -129,7 +131,10 @@ _INVALID = (
         (HTTPStatus.NOT_FOUND, "No such knowledge base"),
         (
             HTTPStatus.CONFLICT,
-            ("The knowledge base already has a data source of that name, or is not active"),
+            (
+                "The knowledge base already has a data source of that name or covering an "
+                "overlapping location, or is not active"
+            ),
         ),
     ),
 )
@@ -168,16 +173,24 @@ async def get_data_source(
     operation_id="updateDataSource",
     summary="Replaces a data source's settings.",
     description="The new settings apply from the next sync. A changed connection, bucket or "
-    "prefix is checked as on creation.",
+    "prefix is checked as on creation. The parsing and chunking configuration cannot "
+    "change: create a new data source with the new one, then delete this one.",
     response_description="The updated data source",
     responses=error_responses(
-        _INVALID,
+        (
+            HTTPStatus.BAD_REQUEST,
+            (
+                "Invalid request, a bucket that cannot be listed, or a changed parsing or "
+                "chunking configuration"
+            ),
+        ),
         (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
         (
             HTTPStatus.CONFLICT,
             (
-                "The knowledge base already has a data source of that name or is not "
-                "active, or the data source is being deleted"
+                "The knowledge base already has a data source of that name or covering "
+                "an overlapping location, or is not active, or the data source is being "
+                "deleted"
             ),
         ),
     ),
@@ -192,14 +205,19 @@ async def update_data_source(
     _ONE,
     operation_id="deleteDataSource",
     summary="Deletes a data source.",
-    description="Removes the data source only: its chunks stay in the vector store for now, "
-    "whatever its `dataDeletionPolicy`.",
-    status_code=HTTPStatus.NO_CONTENT,
-    response_class=Response,
-    response_description="The data source is gone",
-    responses=error_responses((HTTPStatus.NOT_FOUND, "No such knowledge base or data source")),
+    description="Marks the data source `DELETING` and deletes it in the background: its "
+    "chunks in the vector store (unless its `dataDeletionPolicy` is `RETAIN`), then the data "
+    "source with its sync jobs and document list. Poll it: it is gone once deleted, or "
+    "`DELETE_UNSUCCESSFUL` if the deletion failed, which a new delete retries. Refused while "
+    "a sync runs.",
+    status_code=HTTPStatus.ACCEPTED,
+    response_description="The data source, `DELETING`",
+    responses=error_responses(
+        (HTTPStatus.NOT_FOUND, "No such knowledge base or data source"),
+        (HTTPStatus.CONFLICT, "The data source is being synced"),
+    ),
 )
 async def delete_data_source(
     kb_id: KnowledgeBaseIdParam, ds_id: DataSourceIdParam, service: Service
-) -> None:
-    await service.delete(kb_id, ds_id)
+) -> DataSource:
+    return DataSource.of(await service.delete(kb_id, ds_id))

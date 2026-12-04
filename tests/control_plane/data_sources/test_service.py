@@ -8,13 +8,21 @@ from pydantic import ValidationError
 
 from okb.control_plane.data_sources.service import DataSourceService, DataSourceSettings
 from okb.core.errors import ConflictError, InvalidInputError, NotFoundError
-from okb.core.ids import DataSourceId, KnowledgeBaseId, new_data_source_id, new_knowledge_base_id
+from okb.core.ids import (
+    DataSourceId,
+    IngestionJobId,
+    KnowledgeBaseId,
+    new_data_source_id,
+    new_knowledge_base_id,
+)
 from okb.core.model import (
     DataDeletionPolicy,
     DataSource,
     DataSourceConfiguration,
     DataSourceStatus,
     EmbeddingSnapshot,
+    IngestionJob,
+    IngestionJobStatus,
     KnowledgeBase,
     KnowledgeBaseStatus,
     StorageConfiguration,
@@ -50,9 +58,20 @@ class KnowledgeBases:
         return next((k for k in self.items if k.id == kb_id), None)
 
 
-class Repository:
+class RunningJobs:
+    """The data sources being synced."""
+
     def __init__(self) -> None:
+        self.jobs: dict[DataSourceId, IngestionJob] = {}
+
+    async def running(self, ds_id: DataSourceId) -> IngestionJob | None:
+        return self.jobs.get(ds_id)
+
+
+class Repository:
+    def __init__(self, running: RunningJobs | None = None) -> None:
         self.items: dict[DataSourceId, DataSource] = {}
+        self._running = running or RunningJobs()
 
     def _check_name(self, ds: DataSource) -> None:
         if any(
@@ -64,6 +83,9 @@ class Repository:
     async def insert(self, ds: DataSource) -> None:
         self._check_name(ds)
         self.items[ds.id] = ds
+
+    async def list_deleting(self) -> list[DataSource]:
+        raise NotImplementedError
 
     async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
         return [d for d in self.items.values() if d.knowledge_base_id == kb_id]
@@ -79,11 +101,54 @@ class Repository:
         self.items[ds.id] = ds
         return True
 
+    async def begin_delete(
+        self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, now: datetime
+    ) -> tuple[DataSource, bool]:
+        ds = await self.get(kb_id, ds_id)
+        if ds is None:
+            raise NotFoundError(f"data source {ds_id}")
+        if ds.status is DataSourceStatus.DELETING:
+            return ds, False
+        if await self._running.running(ds_id) is not None:
+            raise ConflictError(f"data source {ds_id} is being synced; stop the sync first")
+        self.items[ds_id] = ds.model_copy(
+            update={"status": DataSourceStatus.DELETING, "updated_at": now}
+        )
+        return self.items[ds_id], True
+
+    async def set_status(
+        self, ds_id: DataSourceId, status: DataSourceStatus, now: datetime
+    ) -> None:
+        self.items[ds_id] = self.items[ds_id].model_copy(
+            update={"status": status, "updated_at": now}
+        )
+
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:
         if await self.get(kb_id, ds_id) is None:
             return False
         del self.items[ds_id]
         return True
+
+
+class Deleter:
+    """The runner's deletions, done at once unless `fail`."""
+
+    def __init__(self, repository: Repository) -> None:
+        self.repository = repository
+        self.deleted: list[DataSourceId] = []
+        self.fail = False
+
+    async def start(self, job: IngestionJob) -> None:
+        raise NotImplementedError
+
+    async def stop(self, job: IngestionJob) -> None:
+        raise NotImplementedError
+
+    async def delete_data_source(self, ds: DataSource) -> None:
+        if self.fail:
+            raise RuntimeError("cannot queue")
+        self.deleted.append(ds.id)
+        await self.repository.delete(ds.knowledge_base_id, ds.id)
 
 
 class Access:
@@ -112,8 +177,18 @@ DELETING_KB = knowledge_base(KnowledgeBaseStatus.DELETING)
 
 
 @pytest.fixture
-def repository() -> Repository:
-    return Repository()
+def running() -> RunningJobs:
+    return RunningJobs()
+
+
+@pytest.fixture
+def repository(running: RunningJobs) -> Repository:
+    return Repository(running)
+
+
+@pytest.fixture
+def deleter(repository: Repository) -> Deleter:
+    return Deleter(repository)
 
 
 @pytest.fixture
@@ -127,10 +202,14 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def service(repository: Repository, access: Access, clock: Clock) -> DataSourceService:
+def service(
+    repository: Repository, running: RunningJobs, deleter: Deleter, access: Access, clock: Clock
+) -> DataSourceService:
     return DataSourceService(
         knowledge_bases=KnowledgeBases(KB, DELETING_KB),
         repository=repository,
+        jobs=running,
+        runner=deleter,
         source_access=access,
         clock=clock,
     )
@@ -186,22 +265,16 @@ async def test_needs_an_active_knowledge_base(
         await service.create(kb_id, settings())
 
 
-async def test_updates_replace_every_setting(
+async def test_updates_replace_every_setting_but_parsing_and_chunking(
     service: DataSourceService, access: Access, clock: Clock
 ) -> None:
-    ds = await service.create(KB.id, settings(description="old"))
-    clock.now = NOON + timedelta(minutes=5)
     none = VectorIngestionConfiguration.model_validate(
         {"chunkingConfiguration": {"chunkingStrategy": "NONE"}}
     )
+    ds = await service.create(KB.id, settings(description="old", vector_ingestion=none))
+    clock.now = NOON + timedelta(minutes=5)
     updated = await service.update(
-        KB.id,
-        ds.id,
-        settings(
-            name="renamed",
-            vector_ingestion=none,
-            data_deletion_policy=DataDeletionPolicy.RETAIN,
-        ),
+        KB.id, ds.id, settings(name="renamed", data_deletion_policy=DataDeletionPolicy.RETAIN)
     )
     assert (updated.id, updated.created_at, updated.updated_at) == (
         ds.id,
@@ -209,10 +282,17 @@ async def test_updates_replace_every_setting(
         clock.now,
     )
     assert (updated.name, updated.description) == ("renamed", None)
-    assert updated.vector_ingestion == none
+    assert updated.vector_ingestion == none  # left out: unchanged
     assert updated.data_deletion_policy is DataDeletionPolicy.RETAIN
     assert access.checked == ["docs"]  # the location did not change
     assert await service.get(KB.id, ds.id) == updated
+
+    assert await service.update(KB.id, ds.id, settings(vector_ingestion=none)) is not None
+    with pytest.raises(InvalidInputError, match="cannot change"):
+        await service.update(
+            KB.id, ds.id, settings(vector_ingestion=VectorIngestionConfiguration())
+        )
+    assert (await service.get(KB.id, ds.id)).vector_ingestion == none
 
 
 async def test_a_changed_location_is_checked_again(
@@ -235,12 +315,83 @@ async def test_names_are_unique_within_a_knowledge_base(service: DataSourceServi
         await service.update(KB.id, other.id, settings())
 
 
-async def test_deletes(service: DataSourceService) -> None:
+async def test_deletes_in_the_background(service: DataSourceService, deleter: Deleter) -> None:
     ds = await service.create(KB.id, settings())
-    await service.delete(KB.id, ds.id)
+    deleting = await service.delete(KB.id, ds.id)
+    assert deleting.status is DataSourceStatus.DELETING
+    assert deleter.deleted == [ds.id]
     assert await service.list(KB.id) == []
     with pytest.raises(NotFoundError):
         await service.delete(KB.id, ds.id)
+
+
+async def test_a_deletion_runs_once_and_can_be_retried(
+    service: DataSourceService, deleter: Deleter, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+    deleter.fail = True
+    with pytest.raises(RuntimeError):
+        await service.delete(KB.id, ds.id)
+    assert repository.items[ds.id].status is DataSourceStatus.DELETE_UNSUCCESSFUL
+
+    repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETING})
+    assert (await service.delete(KB.id, ds.id)).status is DataSourceStatus.DELETING
+    assert deleter.deleted == []  # already being deleted: not started again
+
+    repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETE_UNSUCCESSFUL})
+    deleter.fail = False
+    await service.delete(KB.id, ds.id)
+    assert deleter.deleted == [ds.id]
+
+
+async def test_a_failed_deletion_can_retain_the_chunks_and_retry(
+    service: DataSourceService, deleter: Deleter, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+    repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETE_UNSUCCESSFUL})
+    retained = await service.update(
+        KB.id, ds.id, settings(data_deletion_policy=DataDeletionPolicy.RETAIN)
+    )
+    assert retained.data_deletion_policy is DataDeletionPolicy.RETAIN
+    assert retained.status is DataSourceStatus.DELETE_UNSUCCESSFUL
+    await service.delete(KB.id, ds.id)
+    assert deleter.deleted == [ds.id]
+
+
+async def test_a_data_source_being_synced_cannot_move(
+    service: DataSourceService, running: RunningJobs
+) -> None:
+    ds = await service.create(KB.id, settings())
+    running.jobs[ds.id] = IngestionJob(
+        id=IngestionJobId(new_data_source_id()),
+        knowledge_base_id=KB.id,
+        data_source_id=ds.id,
+        status=IngestionJobStatus.IN_PROGRESS,
+        started_at=NOON,
+        updated_at=NOON,
+    )
+    with pytest.raises(ConflictError, match="stop the sync before moving it"):
+        await service.update(KB.id, ds.id, settings("other"))
+    renamed = await service.update(KB.id, ds.id, settings(name="renamed"))
+    assert renamed.name == "renamed"
+
+
+async def test_a_data_source_being_synced_cannot_be_deleted(
+    service: DataSourceService, running: RunningJobs
+) -> None:
+    ds = await service.create(KB.id, settings())
+    running.jobs[ds.id] = IngestionJob(
+        id=IngestionJobId(new_data_source_id()),
+        knowledge_base_id=KB.id,
+        data_source_id=ds.id,
+        status=IngestionJobStatus.IN_PROGRESS,
+        started_at=NOON,
+        updated_at=NOON,
+    )
+    with pytest.raises(ConflictError, match="stop the sync first"):
+        await service.delete(KB.id, ds.id)
+    del running.jobs[ds.id]
+    await service.delete(KB.id, ds.id)
 
 
 async def test_a_data_source_belongs_to_its_knowledge_base(
@@ -289,7 +440,7 @@ async def test_an_update_racing_a_delete_is_not_found(
         {"connectionId": "aws", "bucketName": ""},
         {"connectionId": "aws", "bucketName": "Upper_Case"},
         {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": [""]},
-        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": ["a/", "a/"]},
+        {"connectionId": "aws", "bucketName": "docs", "inclusionPrefixes": ["a/", "b/"]},
         {"connectionId": "aws", "bucketName": "docs", "endpointUrl": "http://s3.local:9000"},
         {"bucketName": "docs"},
         {"connectionId": "aws", "bucket": "docs"},

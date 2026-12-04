@@ -68,7 +68,7 @@ class Store:
     async def query(self, *_: Any) -> list[Any]:
         raise NotImplementedError
 
-    async def document_versions(self, *_: Any) -> list[Any]:
+    async def document_versions(self, *_: Any, **__: Any) -> list[Any]:
         raise NotImplementedError
 
 

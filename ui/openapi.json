@@ -208,7 +208,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name, or is not active",
+            "description": "The knowledge base already has a data source of that name or covering an overlapping location, or is not active",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,7 +321,7 @@
           "data-sources"
         ],
         "summary": "Replaces a data source's settings.",
-        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation.",
+        "description": "The new settings apply from the next sync. A changed connection, bucket or prefix is checked as on creation. The parsing and chunking configuration cannot change: create a new data source with the new one, then delete this one.",
         "operationId": "updateDataSource",
         "parameters": [
           {
@@ -369,7 +369,7 @@
             }
           },
           "400": {
-            "description": "Invalid request, or the bucket cannot be listed",
+            "description": "Invalid request, a bucket that cannot be listed, or a changed parsing or chunking configuration",
             "content": {
               "application/json": {
                 "schema": {
@@ -389,7 +389,7 @@
             }
           },
           "409": {
-            "description": "The knowledge base already has a data source of that name or is not active, or the data source is being deleted",
+            "description": "The knowledge base already has a data source of that name or covering an overlapping location, or is not active, or the data source is being deleted",
             "content": {
               "application/json": {
                 "schema": {
@@ -405,7 +405,7 @@
           "data-sources"
         ],
         "summary": "Deletes a data source.",
-        "description": "Removes the data source only: its chunks stay in the vector store for now, whatever its `dataDeletionPolicy`.",
+        "description": "Marks the data source `DELETING` and deletes it in the background: its chunks in the vector store (unless its `dataDeletionPolicy` is `RETAIN`), then the data source with its sync jobs and document list. Poll it: it is gone once deleted, or `DELETE_UNSUCCESSFUL` if the deletion failed, which a new delete retries. Refused while a sync runs.",
         "operationId": "deleteDataSource",
         "parameters": [
           {
@@ -432,8 +432,380 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "The data source is gone"
+          "202": {
+            "description": "The data source, `DELETING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSource"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data source is being synced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}/ingestion-jobs": {
+      "post": {
+        "tags": [
+          "ingestion-jobs"
+        ],
+        "summary": "Starts syncing a data source.",
+        "description": "In the background, indexes the documents under the data source's location that are new or changed (or were indexed with another parsing or chunking configuration), and deletes those no longer there. Poll the job for its progress.",
+        "operationId": "startIngestionJob",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job, starting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data source is already being synced or deleted, or the knowledge base is not active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "ingestion-jobs"
+        ],
+        "summary": "Lists a data source's ingestion jobs, newest first.",
+        "operationId": "listIngestionJobs",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJobList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base or data source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}/ingestion-jobs/{ingestionJobId}": {
+      "get": {
+        "tags": [
+          "ingestion-jobs"
+        ],
+        "summary": "Gets one ingestion job.",
+        "operationId": "getIngestionJob",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          },
+          {
+            "name": "ingestionJobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ingestion job id",
+              "title": "Ingestionjobid"
+            },
+            "description": "The ingestion job id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base, data source or job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}/ingestion-jobs/{ingestionJobId}/stop": {
+      "post": {
+        "tags": [
+          "ingestion-jobs"
+        ],
+        "summary": "Stops a running ingestion job.",
+        "description": "The job starts no new work and finishes the documents in progress, then ends as `STOPPED`. Documents removed from the source are deleted only by a job that completes.",
+        "operationId": "stopIngestionJob",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          },
+          {
+            "name": "ingestionJobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ingestion job id",
+              "title": "Ingestionjobid"
+            },
+            "description": "The ingestion job id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job, stopping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such knowledge base, data source or job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job has ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}/documents": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Lists the documents syncs found in a data source, with their status.",
+        "operationId": "listDocuments",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          },
+          {
+            "name": "dataSourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The data source id",
+              "title": "Datasourceid"
+            },
+            "description": "The data source id"
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Maxresults"
+            }
+          },
+          {
+            "name": "nextToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nexttoken"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid paging parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "No such knowledge base or data source",
@@ -767,8 +1139,15 @@
             "$ref": "#/components/schemas/DataSourceConfiguration"
           },
           "vectorIngestionConfiguration": {
-            "$ref": "#/components/schemas/VectorIngestionConfiguration",
-            "description": "How documents are parsed and chunked. A change re-indexes every document on the next sync."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VectorIngestionConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How documents are parsed and chunked; the defaults if left out. Fixed when the data source is created: an update may repeat it or leave it out. To change it, create a new data source and delete this one."
           },
           "dataDeletionPolicy": {
             "$ref": "#/components/schemas/DataDeletionPolicy",
@@ -783,7 +1162,7 @@
           "dataSourceConfiguration"
         ],
         "title": "DataSourceRequest",
-        "description": "Every setting of a data source. An update replaces all of them."
+        "description": "Every setting of a data source. An update replaces all of them but\n`vectorIngestionConfiguration`, which is fixed at creation."
       },
       "DataSourceStatus": {
         "type": "string",
@@ -813,6 +1192,106 @@
           }
         ],
         "description": "Up to 200 characters. A blank description is no description."
+      },
+      "Document": {
+        "properties": {
+          "knowledgeBaseId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Knowledgebaseid"
+          },
+          "dataSourceId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Datasourceid"
+          },
+          "documentId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Documentid"
+          },
+          "uri": {
+            "type": "string",
+            "title": "Uri",
+            "description": "Where the document is, as `s3://bucket/key`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus"
+          },
+          "statusReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statusreason",
+            "description": "Why the document failed."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "knowledgeBaseId",
+          "dataSourceId",
+          "documentId",
+          "uri",
+          "status",
+          "statusReason",
+          "updatedAt"
+        ],
+        "title": "Document"
+      },
+      "DocumentList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Document"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "By URI."
+          },
+          "nextToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nexttoken",
+            "description": "Pass it back to get the next page."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "nextToken"
+        ],
+        "title": "DocumentList"
+      },
+      "DocumentStatus": {
+        "type": "string",
+        "enum": [
+          "STARTING",
+          "IN_PROGRESS",
+          "INDEXED",
+          "FAILED",
+          "DELETING",
+          "NOT_FOUND"
+        ],
+        "title": "DocumentStatus",
+        "description": "Mirrors Bedrock's document statuses."
       },
       "EmbeddingModel": {
         "properties": {
@@ -942,6 +1421,135 @@
         "additionalProperties": false,
         "type": "object",
         "title": "FixedSizeChunkingConfiguration"
+      },
+      "IngestionJob": {
+        "properties": {
+          "knowledgeBaseId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Knowledgebaseid"
+          },
+          "dataSourceId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Datasourceid"
+          },
+          "ingestionJobId": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Ingestionjobid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IngestionJobStatus"
+          },
+          "statistics": {
+            "$ref": "#/components/schemas/IngestionJobStatistics"
+          },
+          "failureReasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failurereasons",
+            "description": "Why the whole job failed. Why a document failed is on the document."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Startedat"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "knowledgeBaseId",
+          "dataSourceId",
+          "ingestionJobId",
+          "status",
+          "statistics",
+          "failureReasons",
+          "startedAt",
+          "updatedAt"
+        ],
+        "title": "IngestionJob"
+      },
+      "IngestionJobList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IngestionJob"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "Newest first, the latest 100 at most."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "IngestionJobList"
+      },
+      "IngestionJobStatistics": {
+        "properties": {
+          "numberOfDocumentsScanned": {
+            "type": "integer",
+            "title": "Numberofdocumentsscanned",
+            "default": 0
+          },
+          "numberOfMetadataDocumentsScanned": {
+            "type": "integer",
+            "title": "Numberofmetadatadocumentsscanned",
+            "default": 0
+          },
+          "numberOfNewDocumentsIndexed": {
+            "type": "integer",
+            "title": "Numberofnewdocumentsindexed",
+            "default": 0
+          },
+          "numberOfModifiedDocumentsIndexed": {
+            "type": "integer",
+            "title": "Numberofmodifieddocumentsindexed",
+            "default": 0
+          },
+          "numberOfMetadataDocumentsModified": {
+            "type": "integer",
+            "title": "Numberofmetadatadocumentsmodified",
+            "default": 0
+          },
+          "numberOfDocumentsDeleted": {
+            "type": "integer",
+            "title": "Numberofdocumentsdeleted",
+            "default": 0
+          },
+          "numberOfDocumentsFailed": {
+            "type": "integer",
+            "title": "Numberofdocumentsfailed",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "IngestionJobStatistics",
+        "description": "Same fields as Bedrock's `IngestionJobStatistics`."
+      },
+      "IngestionJobStatus": {
+        "type": "string",
+        "enum": [
+          "STARTING",
+          "IN_PROGRESS",
+          "COMPLETE",
+          "FAILED",
+          "STOPPING",
+          "STOPPED"
+        ],
+        "title": "IngestionJobStatus"
       },
       "KnowledgeBase": {
         "properties": {
@@ -1133,9 +1741,9 @@
               "$ref": "#/components/schemas/S3Prefix"
             },
             "type": "array",
-            "maxItems": 10,
+            "maxItems": 1,
             "title": "Inclusionprefixes",
-            "description": "Only objects whose keys start with one of these are ingested. Empty: the whole bucket."
+            "description": "At most one: only objects whose keys start with it are ingested. Empty: the whole bucket. A list, as in Bedrock."
           }
         },
         "additionalProperties": false,
@@ -1329,6 +1937,14 @@
     {
       "name": "data-sources",
       "description": "Where a knowledge base's documents come from"
+    },
+    {
+      "name": "ingestion-jobs",
+      "description": "Syncs of a data source, run in the background"
+    },
+    {
+      "name": "documents",
+      "description": "What syncs found in a data source, and how indexing went"
     },
     {
       "name": "catalog",

@@ -13,6 +13,11 @@ version = 1
 [server]
 bind = "127.0.0.1:8080"
 
+[ingestion]
+# Documents this server indexes at once, across all syncs. Each holds one
+# document in memory and calls the embedding provider, so mind its rate limits.
+concurrent_documents = 8
+
 [app_db]
 url_env = "APP_DATABASE_URL"
 

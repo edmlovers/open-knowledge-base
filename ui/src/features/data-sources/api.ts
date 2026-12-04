@@ -25,6 +25,9 @@ export function useDataSources(kbId: MaybeRefOrGetter<string>) {
       if (data === undefined) throw new Error(errorMessage(error, 'Cannot load data sources'))
       return data.items
     },
+    // A deletion runs in the background: watch it until the data source is gone.
+    refetchInterval: (query) =>
+      query.state.data?.some((ds) => ds.status === 'DELETING') ? 1000 : false,
   })
 }
 
@@ -87,15 +90,16 @@ export function useUpdateDataSource(
 export function useDeleteDataSource(kbId: MaybeRefOrGetter<string>) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: async (id: string): Promise<void> => {
-      const { error, response } = await api.DELETE(
+    mutationFn: async (id: string): Promise<DataSource> => {
+      const { data, error } = await api.DELETE(
         '/v1/knowledge-bases/{knowledgeBaseId}/data-sources/{dataSourceId}',
         { params: onePath(toValue(kbId), id) },
       )
-      if (!response.ok) throw new Error(errorMessage(error, 'Cannot delete the data source'))
+      if (data === undefined) throw new Error(errorMessage(error, 'Cannot delete the data source'))
+      return data
     },
-    onSuccess: (_, id) => {
-      client.removeQueries({ queryKey: keys.one(toValue(kbId), id) })
+    onSuccess: (ds) => {
+      client.setQueryData(keys.one(ds.knowledgeBaseId, ds.dataSourceId), ds)
       void client.invalidateQueries({ queryKey: keys.list(toValue(kbId)), exact: true })
     },
   })

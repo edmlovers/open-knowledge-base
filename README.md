@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Open Knowledge Base is in early development.** The architecture and extension points are in place, but ingestion and retrieval are not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
+> **Open Knowledge Base is in early development.** Syncing text and Markdown documents from S3 into pgvector works, incrementally; retrieval is not implemented yet. Nothing here is ready for production use. Star or watch the repository to follow progress.
 
 ---
 
@@ -71,6 +71,12 @@ The checklist tracks what the first release will contain.
 - A **data source** belongs to a knowledge base and says where documents come from and how to parse and chunk them.
 - **Chunks live only in the vector database.** The app database holds configuration and state, never document content.
 - Chunk ids are derived deterministically from the document, its version and the processing config, so retrying ingestion never duplicates data.
+- **The data source is the source of truth.** After a sync, the vector store holds chunks of exactly the files under the data source's bucket and prefix that okb could index: a file deleted from S3, or one that cannot be indexed (unsupported, too large, failed), has no chunks. An empty prefix therefore empties the data source.
+- A sync scans the whole prefix first, then deletes what left it, then indexes only what changed: files that are new or modified (by S3 ETag). A modified file's old chunks are deleted before it is indexed again, so searches miss it meanwhile. Running a sync again changes nothing.
+- A data source covers one bucket and at most one prefix, and the data sources of a knowledge base cannot overlap. Its parsing and chunking configuration is fixed when it is created; to change it, delete the data source and create a new one.
+- Deleting a data source runs in the background: it removes its chunks (unless its deletion policy is `RETAIN`), then its jobs and document list. It is refused while a sync of it runs.
+- A sync runs in the background as durable [DBOS](https://github.com/dbos-inc/dbos-transact-py) workflows, which keep their state in the app database (in a `dbos` schema created at startup). Documents wait in a queue and are indexed several at a time (`[ingestion] concurrent_documents`, 8 by default). If the server stops mid-sync, the job resumes where it left off at the next start; if the server was upgraded in between, the job fails instead, and you start it again. A running sync can be stopped: it finishes the documents in progress first.
+- For now, run one server per app database: a second one would not resume the first one's syncs.
 
 ## Getting started
 
@@ -115,6 +121,9 @@ version = 1
 
 [server]
 bind = "127.0.0.1:8080"
+
+[ingestion]
+concurrent_documents = 8                # documents indexed at once, across all syncs
 
 [app_db]
 url_env = "APP_DATABASE_URL"            # name of the env var, never the value
@@ -163,7 +172,7 @@ An embedding model entry used by a knowledge base is **immutable**. Changing its
 |---|---|
 | `Retrieve` | Planned for v1 |
 | `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
-| `StartIngestionJob` / `StopIngestionJob` equivalents | Planned for v1, in the control-plane API |
+| `StartIngestionJob` / `StopIngestionJob` / `GetIngestionJob` / `ListIngestionJobs` equivalents | In the control-plane API |
 | `RetrieveAndGenerate` (+ streaming) | Later |
 | Control plane (`CreateKnowledgeBase`, IAM, ARNs) | Not planned: Open Knowledge Base has its own REST API |
 
@@ -173,7 +182,7 @@ After the first release, in rough order of priority:
 
 - Authentication (API keys, SigV4 for AWS SDK clients) and multi-tenancy
 - `RetrieveAndGenerate` with citations and streaming
-- Durable, resumable ingestion that scales across replicas
+- Ingestion that scales across replicas
 - Hierarchical and semantic chunking
 - External and LLM-based parsers, OCR
 - More vector stores (Qdrant, OpenSearch) and data sources (local files, web crawler, Confluence, SharePoint)
@@ -189,9 +198,11 @@ src/okb/
     catalog/              service.py (use cases)  http.py (FastAPI routes and schemas)
     knowledge_bases/      service.py  http.py  postgres.py (app database repository)
     data_sources/         service.py  http.py  postgres.py
+    ingestion_jobs/       service.py  http.py  postgres.py
+    documents/            service.py  http.py  postgres.py
     app_db.py             app database connection and migrations (migrations/*.sql)
   query/                retrieval: hybrid search, reranking, filters
-  ingest/               ingestion pipeline
+  ingest/               ingestion: chunkers, pipeline steps, the DBOS sync workflow
   adapters/             implementations of the ports
     providers/            embedding and rerank providers
     vector_stores/        pgvector

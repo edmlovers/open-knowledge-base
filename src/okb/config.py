@@ -69,6 +69,12 @@ def parse_socket_addr(value: str) -> tuple[str, int]:
     return host, port_number
 
 
+class IngestionConfig(_Strict):
+    concurrent_documents: int = Field(default=8, gt=0)
+    """Documents this server indexes at once, across all syncs. Each one holds
+    a document in memory and calls the embedding provider."""
+
+
 class AppDbConfig(_Strict):
     url_env: str
     """Environment variable holding the Postgres URL of the app database."""
@@ -176,6 +182,7 @@ class S3ConnectionConfig(_Strict):
 class AppConfig(_Strict):
     version: int
     server: ServerConfig = Field(default_factory=ServerConfig)
+    ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     app_db: AppDbConfig
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     embedding_models: list[EmbeddingModelConfig] = Field(default_factory=list)

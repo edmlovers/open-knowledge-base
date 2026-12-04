@@ -40,9 +40,8 @@ const statusTag: Record<DataSource['status'], { label: string; type: 'success' |
 
 function location(ds: DataSource): string {
   const s3 = ds.dataSourceConfiguration.s3Configuration
-  const prefixes = s3.inclusionPrefixes ?? []
-  const where = prefixes.length > 0 ? prefixes.map((p) => `s3://${s3.bucketName}/${p}`).join(', ') : `s3://${s3.bucketName}`
-  return `${where} (${connectionName(s3.connectionId)})`
+  const prefix = s3.inclusionPrefixes?.[0] ?? ''
+  return `s3://${s3.bucketName}/${prefix} (${connectionName(s3.connectionId)})`
 }
 
 function chunking(ds: DataSource): string {
@@ -54,13 +53,22 @@ function chunking(ds: DataSource): string {
 
 function confirmDelete(ds: DataSource) {
   remove.mutate(ds.dataSourceId, {
-    onSuccess: () => message.success(`Deleted ${ds.name}`),
+    onSuccess: () => message.success(`Deleting ${ds.name}`),
     onError: (e) => message.error(e.message),
   })
 }
 
 const columns = computed<DataTableColumns<DataSource>>(() => [
-  { title: 'Name', key: 'name' },
+  {
+    title: 'Name',
+    key: 'name',
+    render: (ds) =>
+      h(
+        RouterLink,
+        { to: { name: 'data-source', params: { id: props.knowledgeBaseId, dataSourceId: ds.dataSourceId } } },
+        () => ds.name,
+      ),
+  },
   {
     title: 'Status',
     key: 'status',
@@ -102,11 +110,19 @@ const columns = computed<DataTableColumns<DataSource>>(() => [
             trigger: () =>
               h(
                 NButton,
-                { size: 'small', type: 'error', ghost: true, loading: remove.isPending.value && remove.variables.value === ds.dataSourceId },
+                {
+                  size: 'small',
+                  type: 'error',
+                  ghost: true,
+                  disabled: ds.status === 'DELETING',
+                  loading: remove.isPending.value && remove.variables.value === ds.dataSourceId,
+                },
                 () => 'Delete',
               ),
             default: () =>
-              `Delete ${ds.name}? Its chunks stay in the vector store for now; it only stops being synced.`,
+              ds.dataDeletionPolicy === 'RETAIN'
+                ? `Delete ${ds.name}? Its sync jobs and document list go too; its chunks stay in the vector store (Retain policy).`
+                : `Delete ${ds.name}? Its chunks are removed from the vector store, with its sync jobs and document list.`,
           },
         ),
       ]),
