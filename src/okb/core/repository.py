@@ -41,7 +41,9 @@ class DataSourceRepository(Protocol):
 
     async def insert(self, data_source: DataSource) -> None:
         """Fails with `ConflictError` if the knowledge base already has a data
-        source of that name, and `NotFoundError` if the knowledge base is gone."""
+        source of that name or one whose location overlaps (same bucket, one
+        prefix starting with the other), and `NotFoundError` if the knowledge
+        base is gone."""
         ...
 
     async def list(self, kb_id: KnowledgeBaseId) -> list[DataSource]:
@@ -53,7 +55,7 @@ class DataSourceRepository(Protocol):
     async def update(self, data_source: DataSource) -> bool:
         """Replaces everything but the ids and `created_at`. Returns whether the
         data source still existed. Fails with `ConflictError` if the new name is
-        taken."""
+        taken or the new location overlaps another data source's."""
         ...
 
     async def delete(self, kb_id: KnowledgeBaseId, ds_id: DataSourceId) -> bool:

@@ -24,6 +24,21 @@ _COLUMNS = (
     " created_at, updated_at"
 )
 
+_PREFIX = "coalesce(data_source_configuration #>> '{s3Configuration,inclusionPrefixes,0}', '')"
+
+_OVERLAPPING = f"""
+SELECT name, {_PREFIX} FROM data_sources
+WHERE knowledge_base_id = %(kb)s AND id <> %(id)s
+  AND data_source_configuration #>> '{{s3Configuration,connectionId}}' = %(connection)s
+  AND data_source_configuration #>> '{{s3Configuration,bucketName}}' = %(bucket)s
+  AND (starts_with({_PREFIX}, %(prefix)s) OR starts_with(%(prefix)s, {_PREFIX}))
+ORDER BY created_at
+LIMIT 1
+"""  # noqa: S608 (constant expressions)
+"""Another data source of the knowledge base whose keys overlap: one prefix
+starts with the other (S3 prefixes are plain string prefixes, so `docs` covers
+`docs-old/` too, and the whole bucket covers every prefix)."""
+
 
 class PgDataSources:
     """The `data_sources` table."""
@@ -97,8 +112,31 @@ class PgDataSources:
             return cursor.rowcount > 0
 
     async def _write(self, ds: DataSource, query: str, params: tuple[Any, ...]) -> bool:
-        """Runs an insert or update; returns whether it touched a row."""
+        """Runs an insert or update; returns whether it touched a row. Refuses a
+        location that overlaps another data source's of the knowledge base."""
         async with connection(self._pool) as conn:
+            # One writer per knowledge base, so two overlapping data sources
+            # cannot be written at once.
+            await conn.execute(
+                "SELECT 1 FROM knowledge_bases WHERE id = %s FOR UPDATE", (ds.knowledge_base_id,)
+            )
+            s3 = ds.configuration.s3_configuration
+            cursor = await conn.execute(
+                _OVERLAPPING,
+                {
+                    "kb": ds.knowledge_base_id,
+                    "id": ds.id,
+                    "connection": s3.connection_id,
+                    "bucket": s3.bucket_name,
+                    "prefix": s3.prefix,
+                },
+            )
+            if row := await cursor.fetchone():
+                name, prefix = row
+                raise ConflictError(
+                    f"data source {name!r} already covers s3://{s3.bucket_name}/{prefix},"
+                    f" which overlaps s3://{s3.bucket_name}/{s3.prefix}"
+                )
             try:
                 cursor = await conn.execute(query, params)
             except psycopg.errors.UniqueViolation:

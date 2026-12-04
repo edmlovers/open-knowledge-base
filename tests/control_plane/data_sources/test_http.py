@@ -228,14 +228,68 @@ def test_names_are_unique_within_a_knowledge_base(
 ) -> None:
     sources = f"/v1/knowledge-bases/{kb_id}/data-sources"
     assert client.post(sources, json=body(bucket, s3_server)).status_code == 201
-    taken = client.post(sources, json=body(bucket, s3_server))
+    taken = client.post(sources, json=at(bucket, "faq/"))
     assert (taken.status_code, taken.json()["message"]) == (
         409,
         "the knowledge base already has a data source named 's3-docs'",
     )
-    other = client.post(sources, json=body(bucket, s3_server, name="other")).json()
-    renamed = client.put(f"{sources}/{other['dataSourceId']}", json=body(bucket, s3_server))
+    other = client.post(sources, json=at(bucket, "faq/", name="other")).json()
+    renamed = client.put(f"{sources}/{other['dataSourceId']}", json=at(bucket, "faq/"))
     assert renamed.status_code == 409
+
+
+def at(bucket: str, *prefix: str, name: str = "s3-docs") -> dict[str, Any]:
+    """A data source request for `prefix` of the bucket; none: the whole bucket."""
+    return {
+        "name": name,
+        "dataSourceConfiguration": {
+            "type": "S3",
+            "s3Configuration": {
+                "connectionId": "test",
+                "bucketName": bucket,
+                "inclusionPrefixes": list(prefix),
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (["A/"], ["A/"]),
+        (["A/"], ["A/B/C/"]),
+        (["A/B/C/"], ["A/"]),
+        ([], ["A/"]),
+        (["A/"], []),
+        (["docs"], ["docs-old/"]),  # S3 prefixes are plain string prefixes
+    ],
+)
+def test_data_sources_of_a_knowledge_base_cannot_overlap(
+    client: TestClient, kb_id: str, bucket: str, first: list[str], second: list[str]
+) -> None:
+    sources = f"/v1/knowledge-bases/{kb_id}/data-sources"
+    created = client.post(sources, json=at(bucket, *first, name="first"))
+    assert created.status_code == 201, created.text
+    res = client.post(sources, json=at(bucket, *second, name="second"))
+    where = "/".join([f"s3://{bucket}", *first]) if first else f"s3://{bucket}/"
+    assert res.status_code == 409, res.text
+    assert res.json()["message"].startswith(f"data source 'first' already covers {where}")
+
+
+def test_disjoint_prefixes_and_other_buckets_do_not_overlap(
+    client: TestClient, kb_id: str, bucket: str, s3_server: S3Server
+) -> None:
+    sources = f"/v1/knowledge-bases/{kb_id}/data-sources"
+    other_bucket = f"{bucket}-2"
+    s3_server.create_bucket(other_bucket)
+    for i, request in enumerate([at(bucket, "A/"), at(bucket, "B/"), at(other_bucket, "A/")]):
+        res = client.post(sources, json=request | {"name": f"ds-{i}"})
+        assert res.status_code == 201, res.text
+    # Its own location is no conflict for an update, a neighbour's is.
+    first = client.get(sources).json()["items"][0]
+    one = f"{sources}/{first['dataSourceId']}"
+    assert client.put(one, json=at(bucket, "A/sub/", name="ds-0")).status_code == 200
+    assert client.put(one, json=at(bucket, "B/x/", name="ds-0")).status_code == 409
 
 
 @pytest.mark.parametrize("bad_id", [str(uuid.uuid4()), "not-a-uuid"])
