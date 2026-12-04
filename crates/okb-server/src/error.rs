@@ -22,6 +22,14 @@ impl From<okb_core::Error> for ApiError {
     }
 }
 
+/// A request body axum could not read (bad JSON, wrong shape, unknown
+/// field): a 400 in the usual `{ message }` shape.
+impl From<axum::extract::rejection::JsonRejection> for ApiError {
+    fn from(r: axum::extract::rejection::JsonRejection) -> Self {
+        Self(okb_core::Error::InvalidInput(r.body_text()))
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use okb_core::Error as E;
@@ -29,8 +37,8 @@ impl IntoResponse for ApiError {
             E::InvalidInput(m) | E::Unsupported(m) => (StatusCode::BAD_REQUEST, m),
             E::NotFound(m) => (StatusCode::NOT_FOUND, format!("not found: {m}")),
             E::Conflict(m) => (StatusCode::CONFLICT, m),
-            // Provider messages are what the provider said; they carry no
-            // secrets of ours and tell the user what to fix.
+            // Provider messages tell the user what to fix. The adapters leave
+            // out bodies that may echo credentials (401/403).
             e @ E::Provider { .. } => (StatusCode::BAD_GATEWAY, e.to_string()),
             // These may name environment variables, hosts or SQL: log them,
             // return a generic message.

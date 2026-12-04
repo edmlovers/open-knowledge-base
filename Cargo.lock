@@ -1608,6 +1608,7 @@ version = "0.1.0"
 name = "okb-server"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "okb-app-db",

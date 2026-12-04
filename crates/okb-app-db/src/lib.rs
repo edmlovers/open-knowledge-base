@@ -5,7 +5,7 @@
 //! an explicit `okb migrate`. The server checks at startup that every
 //! migration has been applied and refuses to start otherwise.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use okb_core::ids::KnowledgeBaseId;
@@ -63,32 +63,51 @@ impl AppDb {
         })?;
         Ok(MIGRATOR
             .iter()
-            .filter(|m| !before.contains(&m.version))
+            .filter(|m| !before.contains_key(&m.version))
             .count())
     }
 
-    /// Fails unless every migration of this build has been applied.
+    /// Fails unless the database schema is exactly what this build expects:
+    /// every migration applied, unchanged, and none this build does not know
+    /// (a newer `okb migrate` followed by a rollback of the binary).
     pub async fn check_migrations(&self) -> Result<()> {
         let applied = self.applied_migrations().await?;
         let pending: Vec<_> = MIGRATOR
             .iter()
-            .filter(|m| !applied.contains(&m.version))
+            .filter(|m| !applied.contains_key(&m.version))
             .map(|m| m.description.to_string())
             .collect();
-        if pending.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Config(format!(
+        if !pending.is_empty() {
+            return Err(Error::Config(format!(
                 "the app database has {} pending migration(s) ({}); run `okb migrate`",
                 pending.len(),
                 pending.join(", ")
-            )))
+            )));
         }
+        for (version, checksum) in &applied {
+            match MIGRATOR.iter().find(|m| m.version == *version) {
+                None => {
+                    return Err(Error::Config(format!(
+                        "the app database has migration {version}, which this okb does not know; \
+                         it was migrated by a newer version"
+                    )));
+                }
+                Some(m) if m.checksum.as_ref() != checksum.as_slice() => {
+                    return Err(Error::Config(format!(
+                        "migration {version} ({}) differs from the one applied to the app database",
+                        m.description
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
     }
 
-    async fn applied_migrations(&self) -> Result<BTreeSet<i64>> {
-        let rows: Vec<i64> =
-            sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+    /// Successfully applied migrations: version to checksum.
+    async fn applied_migrations(&self) -> Result<BTreeMap<i64, Vec<u8>>> {
+        let rows: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success")
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| match e {
@@ -156,11 +175,13 @@ impl AppDb {
         status: KnowledgeBaseStatus,
     ) -> Result<KnowledgeBase> {
         let row = sqlx::query(
-            "UPDATE knowledge_bases SET status = $2, updated_at = now()
+            "UPDATE knowledge_bases SET status = $2, updated_at = $3
              WHERE id = $1 RETURNING *",
         )
         .bind(id.0)
         .bind(status.as_str())
+        // The app's clock, like `created_at`, so the two stay comparable.
+        .bind(Utc::now())
         .fetch_optional(&self.pool)
         .await
         .map_err(storage_error)?

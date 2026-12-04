@@ -41,8 +41,9 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // A `.env` file in the working directory is optional; real environment
-    // variables take precedence over it.
-    let dotenv = dotenvy::dotenv();
+    // variables take precedence over it. Parent directories are not searched,
+    // so an unrelated `.env` higher up is never picked up.
+    let dotenv = dotenvy::from_path(".env");
     let cli = Cli::parse();
     init_tracing(cli.log_json);
 

@@ -113,11 +113,19 @@ impl OpenAiCompatibleEmbedder {
             return Err(status_error(status, &body, retry_after));
         }
 
-        let body: EmbeddingsResponse = response.json().await.map_err(|e| Error::Provider {
-            message: format!("unexpected embedding response: {e}"),
-            retryable: false,
+        // Read, then parse: reqwest's `json()` reports a body cut off mid-way
+        // as a decode error, but that one is worth retrying and bad JSON is not.
+        let bytes = response.bytes().await.map_err(|e| Error::Provider {
+            message: format!("cannot read the embedding response: {e}"),
+            retryable: true,
             retry_after: None,
         })?;
+        let body: EmbeddingsResponse =
+            serde_json::from_slice(&bytes).map_err(|e| Error::Provider {
+                message: format!("unexpected embedding response: {e}"),
+                retryable: false,
+                retry_after: None,
+            })?;
         order_vectors(body.data, input.len())
     }
 
@@ -190,14 +198,28 @@ fn order_vectors(items: Vec<EmbeddingItem>, expected: usize) -> Result<Vec<Vec<f
 
 /// 429 and 5xx are worth retrying; other errors (bad key, unknown model,
 /// input too long) are not.
+///
+/// The body is kept in the message to say what to fix, except for 401/403:
+/// providers echo part of the key there (OpenAI: "Incorrect API key
+/// provided: sk-ab***wxyz"), and the message reaches API clients. It is
+/// logged instead.
 fn status_error(status: StatusCode, body: &str, retry_after: Option<Duration>) -> Error {
     let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-    let mut detail: String = body.chars().take(MAX_ERROR_BODY).collect();
-    if detail.len() < body.len() {
-        detail.push('…');
-    }
+    let message = if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        tracing::warn!(%status, body, "the embedding provider rejected the credentials");
+        format!(
+            "embedding request returned {status}: the provider rejected the API key; \
+             ask the admin to check it"
+        )
+    } else {
+        let mut detail: String = body.chars().take(MAX_ERROR_BODY).collect();
+        if detail.len() < body.len() {
+            detail.push('…');
+        }
+        format!("embedding request returned {status}: {}", detail.trim())
+    };
     Error::Provider {
-        message: format!("embedding request returned {status}: {}", detail.trim()),
+        message,
         retryable,
         retry_after: if retryable { retry_after } else { None },
     }

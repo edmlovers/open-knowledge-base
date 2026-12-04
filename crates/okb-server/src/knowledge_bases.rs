@@ -5,6 +5,7 @@
 //! storage are fixed at creation; nothing here changes them afterwards.
 
 use axum::Json;
+use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -13,7 +14,7 @@ use okb_core::ids::KnowledgeBaseId;
 use okb_core::model::{
     self, EmbeddingSnapshot, FieldMapping as CoreFieldMapping, KnowledgeBaseStatus as CoreStatus,
 };
-use okb_core::vector::{IndexRef, IndexSpec, SearchType as CoreSearchType};
+use okb_core::vector::{IndexRef, IndexSpec, SearchType as CoreSearchType, VectorStore};
 use okb_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -226,9 +227,15 @@ impl From<model::KnowledgeBase> for KnowledgeBase {
 )]
 async fn create_knowledge_base(
     State(state): State<AppState>,
-    Json(request): Json<CreateKnowledgeBaseRequest>,
+    request: Result<Json<CreateKnowledgeBaseRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<KnowledgeBase>), ApiError> {
-    let kb = create(&state, request).await?;
+    let Json(request) = request?;
+    // Creation writes to two databases. Run it in its own task so a client
+    // that disconnects part-way cannot cancel it between the steps and leave
+    // a half-made knowledge base behind.
+    let kb = tokio::spawn(async move { create(&state, request).await })
+        .await
+        .map_err(|e| Error::Internal(format!("knowledge base creation task failed: {e}")))??;
     Ok((StatusCode::CREATED, Json(kb.into())))
 }
 
@@ -267,8 +274,12 @@ async fn list_knowledge_bases(
 )]
 async fn get_knowledge_base(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<KnowledgeBase>, ApiError> {
+    // Something that is not a knowledge base id names no knowledge base.
+    let Ok(Path(id)) = id else {
+        return Err(Error::NotFound("knowledge base".into()).into());
+    };
     let id = KnowledgeBaseId(id);
     let kb = state
         .db
@@ -346,7 +357,7 @@ async fn create(
     };
 
     // Record first so the name is reserved, then create the table. If that
-    // fails, remove the record: nothing half-made stays behind.
+    // fails, undo both: nothing half-made stays behind.
     state.db.insert_knowledge_base(&kb).await?;
     let spec = IndexSpec {
         index: IndexRef {
@@ -357,9 +368,7 @@ async fn create(
         dimensions: kb.embedding.dimensions,
     };
     if let Err(e) = store.ensure_index(&spec).await {
-        if let Err(cleanup) = state.db.delete_knowledge_base_record(id).await {
-            tracing::error!(%id, error = %cleanup, "cannot remove a knowledge base that failed to create");
-        }
+        undo_create(state, store.as_ref(), &spec.index).await;
         return Err(e);
     }
     let kb = state
@@ -368,6 +377,28 @@ async fn create(
         .await?;
     tracing::info!(%id, name = kb.name, "knowledge base created");
     Ok(kb)
+}
+
+/// The table may exist even though `ensure_index` failed (the commit went
+/// through but its reply was lost), so drop it before removing the record.
+/// If it cannot be dropped, keep the record as `FAILED` so the table is not
+/// orphaned: deleting the knowledge base later cleans up both.
+async fn undo_create(state: &AppState, store: &dyn VectorStore, index: &IndexRef) {
+    let id = index.knowledge_base_id;
+    let outcome = match store.drop_index(index).await {
+        Ok(()) => state.db.delete_knowledge_base_record(id).await,
+        Err(e) => {
+            tracing::error!(%id, error = %e, "cannot drop the table of a knowledge base that failed to create");
+            state
+                .db
+                .set_knowledge_base_status(id, CoreStatus::Failed)
+                .await
+                .map(drop)
+        }
+    };
+    if let Err(e) = outcome {
+        tracing::error!(%id, error = %e, "cannot clean up a knowledge base that failed to create");
+    }
 }
 
 async fn check_dimensions(

@@ -1,7 +1,17 @@
 //! Knowledge base endpoints against a real Postgres + pgvector (testcontainers)
 //! and a stub OpenAI-compatible embedding server.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use async_trait::async_trait;
+use okb_core::ids::DataSourceId;
+use okb_core::model::KnowledgeBaseStatus;
+use okb_core::vector::{
+    ChunkRecord, DeleteSelector, IndexRef, IndexSpec, ScoredChunk, StoredDocumentVersion,
+    VectorQuery, VectorStore, VectorStoreCapabilities,
+};
+use okb_server::VectorStores;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -46,6 +56,7 @@ async fn start_stub() -> String {
 
 struct Harness {
     _container: ContainerAsync<GenericImage>,
+    state: AppState,
     app: Router,
     vectors: PgPool,
     db: AppDb,
@@ -132,7 +143,8 @@ async fn harness(migrate: bool) -> Harness {
     let state = AppState::new(config, db.clone(), &env).expect("state");
     Harness {
         _container: container,
-        app: router(state),
+        app: router(state.clone()),
+        state,
         vectors,
         db,
     }
@@ -312,8 +324,15 @@ async fn rejects_invalid_requests_without_leaving_anything_behind() {
     // Unknown fields are rejected, so a typo never silently picks a default.
     let mut body = request("x", "small");
     body["storageConfiguration"]["indexName"] = json!("mine");
-    let (status, _) = h.create(body).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, res) = h.create(body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(
+        res["message"]
+            .as_str()
+            .expect("JSON message")
+            .contains("indexName"),
+        "{res}"
+    );
 
     let (status, list) = h.get("/v1/knowledge-bases").await;
     assert_eq!((status, list), (StatusCode::OK, json!({ "items": [] })));
@@ -337,10 +356,11 @@ async fn reports_conflicts_provider_failures_and_missing_knowledge_bases() {
         "{body}"
     );
 
-    let (status, body) = h
-        .get("/v1/knowledge-bases/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    for id in ["0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", "not-a-uuid"] {
+        let (status, body) = h.get(&format!("/v1/knowledge-bases/{id}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body["message"].is_string(), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -352,4 +372,109 @@ async fn the_server_refuses_an_unmigrated_app_database() {
     h.db.migrate().await.expect("migrate");
     h.db.check_migrations().await.expect("migrated");
     assert_eq!(h.db.migrate().await.expect("migrate again"), 0);
+
+    // A newer okb migrated this database, then the binary was rolled back.
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (99991231000000, 'from the future', true, '\\x00', 0)",
+    )
+    .execute(h.db.pool())
+    .await
+    .expect("insert");
+    let err = h.db.check_migrations().await.unwrap_err();
+    assert!(err.to_string().contains("newer version"), "{err}");
+}
+
+/// A store whose `ensure_index` fails after the table may have been made,
+/// as when a commit goes through but its reply is lost.
+struct FailingStore {
+    capabilities: VectorStoreCapabilities,
+    drop_fails: bool,
+    dropped: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl VectorStore for FailingStore {
+    fn capabilities(&self) -> &VectorStoreCapabilities {
+        &self.capabilities
+    }
+    async fn ensure_index(&self, _: &IndexSpec) -> okb_core::Result<()> {
+        Err(okb_core::Error::Storage {
+            message: "connection reset".into(),
+            retryable: true,
+        })
+    }
+    async fn drop_index(&self, index: &IndexRef) -> okb_core::Result<()> {
+        self.dropped
+            .lock()
+            .expect("lock")
+            .push(index.index_name.clone());
+        if self.drop_fails {
+            Err(okb_core::Error::Storage {
+                message: "still down".into(),
+                retryable: true,
+            })
+        } else {
+            Ok(())
+        }
+    }
+    async fn upsert(&self, _: &IndexRef, _: &[ChunkRecord]) -> okb_core::Result<()> {
+        unreachable!()
+    }
+    async fn delete(&self, _: &IndexRef, _: &DeleteSelector) -> okb_core::Result<u64> {
+        unreachable!()
+    }
+    async fn query(&self, _: &IndexRef, _: &VectorQuery) -> okb_core::Result<Vec<ScoredChunk>> {
+        unreachable!()
+    }
+    async fn document_versions(
+        &self,
+        _: &IndexRef,
+        _: DataSourceId,
+    ) -> okb_core::Result<Vec<StoredDocumentVersion>> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_table_creation_is_undone() {
+    let h = harness(true).await;
+    for drop_fails in [false, true] {
+        let store = Arc::new(FailingStore {
+            capabilities: okb_vector_pgvector::capabilities(),
+            drop_fails,
+            dropped: Mutex::new(Vec::new()),
+        });
+        let mut state = h.state.clone();
+        let stores: VectorStores = [("main".to_owned(), store.clone() as Arc<dyn VectorStore>)]
+            .into_iter()
+            .collect();
+        state.vector_stores = Arc::new(stores);
+        let app = router(state);
+
+        let res = app
+            .oneshot(
+                Request::post("/v1/knowledge-bases")
+                    .header("content-type", "application/json")
+                    .body(Body::from(request("docs", "small").to_string()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            store.dropped.lock().expect("lock").len(),
+            1,
+            "the table is dropped"
+        );
+
+        let kbs = h.db.list_knowledge_bases().await.expect("list");
+        if drop_fails {
+            // The table may still exist, so the record stays to track it.
+            assert_eq!(kbs.len(), 1);
+            assert_eq!(kbs[0].status, KnowledgeBaseStatus::Failed);
+        } else {
+            assert!(kbs.is_empty(), "{kbs:?}");
+        }
+    }
 }

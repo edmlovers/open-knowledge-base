@@ -43,7 +43,11 @@ async fn embeddings(
         );
     }
     if let Some((status, extra)) = stub.fail {
-        let mut res = (status, "{\"error\":{\"message\":\"stub failure\"}}").into_response();
+        let mut res = (
+            status,
+            "{\"error\":{\"message\":\"stub failure, key sk-ab***wxyz\"}}",
+        )
+            .into_response();
         for (k, v) in extra {
             res.headers_mut().insert(k, v.parse().expect("header"));
         }
@@ -224,10 +228,72 @@ async fn client_errors_are_permanent() {
 }
 
 #[tokio::test]
+async fn credential_errors_never_echo_the_provider_body() {
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let (url, _) = start(Some((status, vec![]))).await;
+        let err = embedder(url, ApiKey::Value("sk-test".into()), 8)
+            .embed(InputType::Query, &["a".into()])
+            .await
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(!message.contains("sk-"), "{status}: {message}");
+        assert!(message.contains("API key"), "{status}: {message}");
+    }
+    // Other client errors keep the body: it says what to fix.
+    let (url, _) = start(Some((StatusCode::BAD_REQUEST, vec![]))).await;
+    let err = embedder(url, ApiKey::None, 8)
+        .embed(InputType::Query, &["a".into()])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("stub failure"), "{err}");
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_the_expected_json_is_permanent() {
+    let app = Router::new().route("/v1/embeddings", post(|| async { "not json" }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    let err = embedder(format!("http://{addr}/v1"), ApiKey::None, 8)
+        .embed(InputType::Query, &["a".into()])
+        .await
+        .unwrap_err();
+    assert!(!err.is_retryable(), "{err}");
+}
+
+#[tokio::test]
 async fn unreachable_provider_is_retryable() {
     // Port 1 is privileged and unused. A freed ephemeral port could be
     // picked up by another test's stub server running in parallel.
     let err = embedder("http://127.0.0.1:1/v1".into(), ApiKey::None, 8)
+        .embed(InputType::Query, &["a".into()])
+        .await
+        .unwrap_err();
+    assert!(err.is_retryable(), "{err}");
+}
+
+#[tokio::test]
+async fn a_body_cut_off_mid_way_is_retryable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await;
+        // Promise 1000 bytes, send a few, hang up.
+        let head =
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n";
+        socket
+            .write_all(format!("{head}{{\"data\":[").as_bytes())
+            .await
+            .expect("write");
+    });
+    let err = embedder(format!("http://{addr}/v1"), ApiKey::None, 8)
         .embed(InputType::Query, &["a".into()])
         .await
         .unwrap_err();
