@@ -5,12 +5,12 @@ from fastapi.testclient import TestClient
 
 from okb.config import AppConfig
 from okb.server import create_app
-from tests.conftest import assert_no_leak
+from tests.conftest import PLACEHOLDER_ENV, assert_no_leak
 
 
 @pytest.fixture
 def client(example_toml: str) -> TestClient:
-    return TestClient(create_app(AppConfig.from_toml_str(example_toml)))
+    return TestClient(create_app(AppConfig.from_toml_str(example_toml), PLACEHOLDER_ENV))
 
 
 def get(client: TestClient, path: str) -> Any:

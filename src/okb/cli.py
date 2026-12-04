@@ -9,10 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import override
 
+from dotenv import dotenv_values
+
 import okb
+from okb import server
 from okb.config import AppConfig
 from okb.core.errors import OkbError
-from okb.server import create_app, openapi_json, serve
+from okb.server import openapi_json, vector_table
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -26,21 +29,38 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         config = AppConfig.load(args.config)
+    except OkbError as e:
+        print(f"error: {args.config}: {e}", file=sys.stderr)
+        return 1
+    try:
+        env = _environment()
         match args.command:
             case "check-config":
-                # Building the app runs the composition root's checks too.
-                create_app(config)
+                server.check(config)
                 print(
                     f"{args.config}: ok ({len(config.embedding_models)} embedding models, "
                     f"{len(config.rerank_models)} rerank models, "
                     f"{len(config.vector_stores)} vector stores)"
                 )
+            case "migrate":
+                applied = server.migrate(config, env)
+                print(f"app database: {applied} migration(s) applied, schema is up to date")
+            case "vector-table":
+                vector_table.run(config, env, args)
             case "serve":
-                serve(config)
+                server.serve(config, env)
     except OkbError as e:
-        print(f"error: {args.config}: {e}", file=sys.stderr)
+        print(f"error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def _environment() -> dict[str, str]:
+    """The process environment over an optional `.env` file in the working
+    directory. Parent directories are not searched, so an unrelated `.env`
+    higher up is never picked up."""
+    from_file = {k: v for k, v in dotenv_values(".env").items() if v is not None}
+    return from_file | dict(os.environ)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -54,7 +74,13 @@ def _parser() -> argparse.ArgumentParser:
     # There they default to SUPPRESS so they do not overwrite a value given before it.
     common = _common_options(defaults=False)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    commands.add_parser("serve", parents=[common], help="run the HTTP server")
+    commands.add_parser(
+        "serve", parents=[common], help="run the HTTP server (the app database must be migrated)"
+    )
+    commands.add_parser(
+        "migrate", parents=[common], help="apply pending app database migrations and exit"
+    )
+    vector_table.add_parser(commands, common)
     commands.add_parser(
         "check-config", parents=[common], help="validate the configuration file and exit"
     )

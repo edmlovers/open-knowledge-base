@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm gen:api && vite",
-    "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "gen:api": "openapi-typescript openapi.json -o src/shared/api/schema.d.ts",
     "build": "pnpm gen:api && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "pnpm gen:api && vue-tsc --noEmit"

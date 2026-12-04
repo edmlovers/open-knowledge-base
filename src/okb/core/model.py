@@ -6,9 +6,9 @@ a separate database from the app database.
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field, StringConstraints
 
 from okb.core.chunk import ChunkingConfiguration, FixedSizeChunkingConfiguration
 from okb.core.ids import DataSourceId, DocumentId, IngestionJobId, KnowledgeBaseId
@@ -34,19 +34,27 @@ class EmbeddingSnapshot(ApiOutput, frozen=True):
 
 
 class FieldMapping(ApiOutput, frozen=True):
+    """Which of the user's columns hold what, as in Bedrock's RDS field mapping.
+
+    Bookkeeping columns okb needs besides these have fixed names.
+    """
+
+    primary_key_field: str = "id"
+    """Holds the chunk id."""
     vector_field: str = "embedding"
     text_field: str = "text"
+    """Holds the chunk text."""
     metadata_field: str = "metadata"
+    """Holds the chunk metadata (`jsonb`), which filters run on."""
 
 
-class StorageConfiguration(ApiOutput):
+class StorageConfiguration(ApiOutput, frozen=True):
     vector_store_id: str
     """Name of a `[vector_stores.*]` entry in the config."""
     index_name: str
-    """Table / index / collection name in that store. One per KB."""
+    """Table / index / collection name in that store, created by the user before
+    the KB (okb never creates or drops it). One per KB."""
     field_mapping: FieldMapping = Field(default_factory=FieldMapping)
-    managed: bool
-    """Whether okb created the index (and may drop it when the KB is deleted)."""
 
 
 class KnowledgeBaseStatus(StrEnum):
@@ -56,10 +64,32 @@ class KnowledgeBaseStatus(StrEnum):
     FAILED = "FAILED"
 
 
-class KnowledgeBase(ApiOutput):
+def _blank_to_none(value: object) -> object:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+type KnowledgeBaseName = Annotated[
+    str,
+    StringConstraints(pattern=r"^([0-9a-zA-Z][_-]?){1,100}$"),
+    Field(
+        description="Letters and digits, each optionally followed by a single `-` or `_`; "
+        "up to 100 letters and digits. Unique within the instance."
+    ),
+]
+"""As in Bedrock's `CreateKnowledgeBase`."""
+
+type KnowledgeBaseDescription = Annotated[
+    Annotated[str, StringConstraints(max_length=200)] | None,
+    BeforeValidator(_blank_to_none),
+    Field(description="Up to 200 characters. A blank description is no description."),
+]
+"""As in Bedrock's `CreateKnowledgeBase`."""
+
+
+class KnowledgeBase(ApiOutput, frozen=True):
     id: KnowledgeBaseId
-    name: str
-    description: str | None = None
+    name: KnowledgeBaseName
+    description: KnowledgeBaseDescription = None
     embedding: EmbeddingSnapshot
     """Immutable after creation."""
     storage: StorageConfiguration

@@ -7,4 +7,7 @@ One sub-package per feature, each layered the same way:
 - `http.py`: the FastAPI router and the request/response schemas. Translates
   HTTP to service calls and nothing else.
 - `postgres.py` (when the feature has state): the app-database repository.
+
+`app_db.py` holds the app database connection and its migrations
+(`migrations/NNNN_name.sql`), applied only by `okb migrate`.
 """

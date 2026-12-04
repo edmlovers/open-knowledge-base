@@ -13,7 +13,7 @@ from okb.server.errors import install
         (errors.NotFoundError("kb 1"), 404, "kb 1"),
         (errors.ConflictError("exists"), 409, "exists"),
         (errors.UnsupportedError("no hybrid"), 422, "no hybrid"),
-        (errors.ProviderError("down", retryable=True), 502, "Bad Gateway"),
+        (errors.ProviderError("down", retryable=True), 502, "down"),
         (errors.StorageError("db", retryable=True), 503, "Service Unavailable"),
         (errors.InternalError("secret detail"), 500, "Internal Server Error"),
         (errors.ConfigError("secret detail"), 500, "Internal Server Error"),

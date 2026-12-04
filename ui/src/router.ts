@@ -1,23 +1,12 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { knowledgeBaseRoutes } from '@/features/knowledge-bases/routes'
+import { playgroundRoutes } from '@/features/playground/routes'
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', redirect: '/knowledge-bases' },
-    {
-      path: '/knowledge-bases',
-      name: 'knowledge-bases',
-      component: () => import('./pages/KnowledgeBasesPage.vue'),
-    },
-    {
-      path: '/knowledge-bases/new',
-      name: 'create-knowledge-base',
-      component: () => import('./pages/CreateKnowledgeBasePage.vue'),
-    },
-    {
-      path: '/playground',
-      name: 'playground',
-      component: () => import('./pages/PlaygroundPage.vue'),
-    },
+    ...knowledgeBaseRoutes,
+    ...playgroundRoutes,
   ],
 })

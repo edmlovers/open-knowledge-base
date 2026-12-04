@@ -95,6 +95,11 @@ class EmbeddingModelConfig(_Strict):
     provider: str
     model: str
     dimensions: int = Field(gt=0)
+    """Length of the vectors the model returns."""
+    request_dimensions: bool = False
+    """Ask the API for vectors of `dimensions`, for models that can shorten
+    theirs (OpenAI `text-embedding-3`, Gemini, Cohere v4, Voyage, Jina, Qwen3).
+    Off by default: many servers reject the parameter for other models."""
     display_name: str | None = None
     query_prefix: str | None = None
     """Prepended to queries for models that need it (nomic, e5, bge, ...)."""
