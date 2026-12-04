@@ -118,11 +118,10 @@ pub async fn run(config: &AppConfig, command: VectorTableCommand) -> anyhow::Res
         .create_table(&spec)
         .await
         .with_context(|| format!("creating table {}", args.table))?;
-    store.check_index(&spec).await?;
+    let table = store.check_index(&spec).await?;
     println!(
-        "created table {} in vector store {store_id:?} ({dimensions} dimensions); \
-         use it as the table name when you create the knowledge base",
-        args.table
+        "created table {table} in vector store {store_id:?} ({dimensions} dimensions); \
+         use it as the table name when you create the knowledge base"
     );
     Ok(())
 }

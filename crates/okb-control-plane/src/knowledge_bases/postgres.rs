@@ -4,13 +4,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use okb_core::ids::KnowledgeBaseId;
 use okb_core::model::{EmbeddingSnapshot, FieldMapping, KnowledgeBase, StorageConfiguration};
+use okb_core::repository::KnowledgeBaseRepository;
 use okb_core::{Error, Result};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{Row, error::ErrorKind};
 use uuid::Uuid;
 
 use crate::postgres::storage_error;
-use okb_core::repository::KnowledgeBaseRepository;
 
 /// The `knowledge_bases` table.
 #[derive(Clone, Debug)]

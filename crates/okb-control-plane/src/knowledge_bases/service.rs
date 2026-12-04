@@ -1,15 +1,14 @@
 use std::sync::Arc;
 
+use chrono::SubsecRound;
 use okb_core::embedding::{EmbeddingProvider, InputType};
 use okb_core::ids::KnowledgeBaseId;
 use okb_core::model::{
     EmbeddingSnapshot, FieldMapping, KnowledgeBase, KnowledgeBaseStatus, StorageConfiguration,
 };
+use okb_core::repository::KnowledgeBaseRepository;
 use okb_core::vector::{IndexRef, IndexSpec, SearchType};
 use okb_core::{Error, Result};
-
-use chrono::SubsecRound;
-use okb_core::repository::KnowledgeBaseRepository;
 
 use crate::catalog::Catalog;
 use crate::clock::Clock;

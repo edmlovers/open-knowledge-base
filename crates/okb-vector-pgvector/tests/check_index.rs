@@ -228,3 +228,26 @@ async fn rejects_unsafe_names_and_unsupported_sizes() {
     let err = store.check_index(&spec("docs", 3072)).await.unwrap_err();
     assert!(matches!(err, Error::Unsupported(_)), "{err}");
 }
+
+#[tokio::test]
+async fn rejects_a_name_that_resolves_to_a_quoted_schema() {
+    let (_c, pool) = pgvector().await;
+    exec(&pool, "CREATE SCHEMA \"Team\"").await;
+    exec(
+        &pool,
+        "ALTER DATABASE postgres SET search_path = \"Team\", public",
+    )
+    .await;
+    // Settings apply to new connections.
+    let options = pool.connect_options();
+    pool.close().await;
+    let pool = PgPool::connect_with((*options).clone())
+        .await
+        .expect("reconnect");
+    let store = PgVectorStore::new(pool);
+    // Postgres creates it in the first schema of the search_path.
+    store.create_table(&spec("docs", 8)).await.expect("create");
+
+    let m = invalid(store.check_index(&spec("docs", 8)).await.unwrap_err());
+    assert!(m.contains("resolves to \"Team.docs\""), "{m}");
+}

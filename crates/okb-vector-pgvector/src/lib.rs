@@ -184,8 +184,8 @@ impl VectorStore for PgVectorStore {
 
         // Resolve the name as Postgres does (search_path included), so
         // `docs` and `public.docs` are recognised as one table.
-        let resolved: Option<(String, String)> = sqlx::query_as(
-            "SELECT n.nspname::text, c.relname::text
+        let resolved: Option<(i64, String, String)> = sqlx::query_as(
+            "SELECT c.oid::int8, n.nspname::text, c.relname::text
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = to_regclass($1) AND c.relkind IN ('r', 'p')",
         )
@@ -193,7 +193,7 @@ impl VectorStore for PgVectorStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(storage_error)?;
-        let Some((schema, name)) = resolved else {
+        let Some((oid, schema, name)) = resolved else {
             return Err(Error::InvalidInput(format!(
                 "table {} does not exist in the vector store; create it first, for \
                  example with `{}`",
@@ -202,14 +202,23 @@ impl VectorStore for PgVectorStore {
             )));
         };
         let table = format!("{schema}.{name}");
+        // The schema comes from the search_path, which the name check above
+        // never saw; the stored name must be as safe as a typed one.
+        check_names(&table, fields).map_err(|_| {
+            Error::InvalidInput(format!(
+                "table {} resolves to {table:?}; okb needs plain lowercase schema and \
+                 table names, so name it as schema.table with such names",
+                spec.index.index_name
+            ))
+        })?;
         let table = table.as_str();
 
         let columns: Vec<(String, String)> = sqlx::query_as(
             "SELECT attname::text, format_type(atttypid, atttypmod)
              FROM pg_attribute
-             WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped",
+             WHERE attrelid = $1::int8::oid AND attnum > 0 AND NOT attisdropped",
         )
-        .bind(table)
+        .bind(oid)
         .fetch_all(&self.pool)
         .await
         .map_err(storage_error)?;
@@ -219,9 +228,9 @@ impl VectorStore for PgVectorStore {
             "SELECT a.attname::text
              FROM pg_index i
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
-             WHERE i.indrelid = to_regclass($1) AND i.indisprimary AND i.indnatts = 1",
+             WHERE i.indrelid = $1::int8::oid AND i.indisprimary AND i.indnatts = 1",
         )
-        .bind(table)
+        .bind(oid)
         .fetch_optional(&self.pool)
         .await
         .map_err(storage_error)?;
@@ -243,10 +252,10 @@ impl VectorStore for PgVectorStore {
                 JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid
                     AND d.refclassid = 'pg_class'::regclass
                     AND d.refobjid = t.attrelid AND d.refobjsubid = t.attnum
-                WHERE g.attrelid = to_regclass($1) AND g.attname = 'text_search'
+                WHERE g.attrelid = $1::int8::oid AND g.attname = 'text_search'
                   AND g.attgenerated = 's' AND t.attname = $2)",
         )
-        .bind(table)
+        .bind(oid)
         .bind(&fields.text_field)
         .fetch_one(&self.pool)
         .await
@@ -268,10 +277,10 @@ impl VectorStore for PgVectorStore {
                 JOIN pg_am am ON am.oid = c.relam
                 JOIN pg_opclass op ON op.oid = i.indclass[0]
                 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
-                WHERE i.indrelid = to_regclass($1) AND a.attname = $2
+                WHERE i.indrelid = $1::int8::oid AND a.attname = $2
                   AND am.amname IN ('hnsw', 'ivfflat') AND op.opcname = $3)",
         )
-        .bind(table)
+        .bind(oid)
         .bind(&fields.vector_field)
         .bind(DISTANCE_OPS)
         .fetch_one(&self.pool)
