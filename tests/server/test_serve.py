@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from okb.control_plane.app_db import migrations
+from tests.conftest import store_a_knowledge_base
 
 
 def write_config(repo_root: Path, tmp_path: Path) -> Path:
@@ -63,3 +64,20 @@ def test_refuses_to_serve_an_unmigrated_app_database(
     )
     assert result.returncode == 1
     assert "the app database has not been migrated; run `okb migrate`" in result.stderr
+
+
+async def test_refuses_to_serve_when_a_model_in_use_changed(
+    repo_root: Path, tmp_path: Path, app_db_url: str
+) -> None:
+    await store_a_knowledge_base(app_db_url)
+    config = write_config(repo_root, tmp_path)
+    config.write_text(config.read_text().replace("dimensions = 1536", "dimensions = 512"))
+    env = {"PATH": "/usr/bin:/bin", "APP_DATABASE_URL": app_db_url, "VECTOR_DATABASE_URL": "x"}
+    result = subprocess.run(  # noqa: S603 (fixed arguments)
+        okb(config, "serve"), env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert (
+        "  - 'openai-small', used by 1 knowledge base (docs): dimensions changed from 1536 to 512"
+        in result.stderr
+    )

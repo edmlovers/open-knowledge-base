@@ -1,14 +1,15 @@
 """The knowledge base use cases, written against ports only."""
 
 import logging
-from collections.abc import Callable, Mapping
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
 from okb.config import AppConfig
 from okb.core.embedding import EmbeddingProvider, InputType
-from okb.core.errors import InvalidInputError, NotFoundError, UnsupportedError
+from okb.core.errors import ConfigError, InvalidInputError, NotFoundError, UnsupportedError
 from okb.core.ids import KnowledgeBaseId, new_knowledge_base_id
 from okb.core.model import (
     Description,
@@ -141,6 +142,69 @@ class KnowledgeBaseService:
         if kb is None:
             raise NotFoundError(f"knowledge base {kb_id}")
         return kb
+
+    async def check_embedding_models(self) -> int:
+        """`check_embedding_models` on every stored knowledge base. Returns how
+        many were checked."""
+        kbs = await self._repository.list()
+        check_embedding_models(self._config, kbs)
+        return len(kbs)
+
+
+_NAMES_SHOWN = 5
+"""How many knowledge base names a changed entry lists before "and N more"."""
+
+
+def check_embedding_models(config: AppConfig, kbs: Iterable[KnowledgeBase]) -> None:
+    """Fails with `ConfigError` if a catalog entry a knowledge base uses changed
+    its `model` or `dimensions`, or is gone: the stored vectors would no longer
+    match what queries and new documents are embedded with.
+
+    Other fields do not block startup, as the snapshot does not hold them. The
+    prefixes and `request_dimensions` still change the vectors; see the README.
+    """
+    users: defaultdict[EmbeddingSnapshot, list[KnowledgeBase]] = defaultdict(list)
+    for kb in kbs:
+        users[kb.embedding].append(kb)
+
+    problems = []
+    for snapshot, using in sorted(users.items(), key=lambda item: item[0].model_id):
+        changes = _changes(config, snapshot)
+        if changes:
+            problems.append(f"  - {snapshot.model_id!r}, {_used_by(using)}: {changes}")
+    if problems:
+        raise ConfigError(
+            "embedding model entries used by knowledge bases changed in the config file:\n"
+            + "\n".join(problems)
+            + "\nThe vectors those knowledge bases hold were made with the old model. "
+            "Restore each entry as it was; to use another model, add a new entry with a new id "
+            "and create a new knowledge base with it."
+        )
+
+
+def _changes(config: AppConfig, snapshot: EmbeddingSnapshot) -> str:
+    """What changed in the entry since the snapshot was taken, or `""`."""
+    entry = config.embedding_model(snapshot.model_id)
+    if entry is None:
+        return (
+            f"the entry was removed (it had model = {snapshot.model!r}, "
+            f"dimensions = {snapshot.dimensions})"
+        )
+    changes = []
+    if entry.model != snapshot.model:
+        changes.append(f"model changed from {snapshot.model!r} to {entry.model!r}")
+    if entry.dimensions != snapshot.dimensions:
+        changes.append(f"dimensions changed from {snapshot.dimensions} to {entry.dimensions}")
+    return ", ".join(changes)
+
+
+def _used_by(kbs: list[KnowledgeBase]) -> str:
+    names = sorted(kb.name for kb in kbs)
+    shown = ", ".join(names[:_NAMES_SHOWN])
+    if len(names) > _NAMES_SHOWN:
+        shown += f" and {len(names) - _NAMES_SHOWN} more"
+    noun = "knowledge base" if len(names) == 1 else "knowledge bases"
+    return f"used by {len(names)} {noun} ({shown})"
 
 
 async def _check_dimensions(embedder: EmbeddingProvider, model_id: str, declared: int) -> None:

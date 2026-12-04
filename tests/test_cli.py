@@ -1,14 +1,69 @@
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
 
 from okb.cli import main
+from tests.conftest import store_a_knowledge_base
+
+
+@pytest.fixture(autouse=True)
+def no_app_database(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No app database unless a test names one: not from the developer's
+    environment, nor from a `.env` in the working directory."""
+    monkeypatch.delenv("APP_DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
 
 
 def test_check_config(repo_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 0
-    assert "ok (3 embedding models, 1 rerank models, 1 vector stores)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ok (3 embedding models, 1 rerank models, 1 vector stores)" in out
+    assert "app database: not checked: environment variable APP_DATABASE_URL is not set" in out
+
+
+def test_check_config_skips_an_unreachable_app_database(
+    repo_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", "postgresql://okb@127.0.0.1:1/x")
+    assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 0
+    assert "app database: not checked: cannot reach it: " in capsys.readouterr().out
+
+
+def test_check_config_skips_an_unmigrated_app_database(
+    repo_root: Path,
+    app_db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", app_db_url)
+    assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 0
+    assert "app database: not checked: the app database has not been migrated" in (
+        capsys.readouterr().out
+    )
+
+
+def test_check_config_checks_the_stored_knowledge_bases(
+    repo_root: Path,
+    tmp_path: Path,
+    app_db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asyncio.run(store_a_knowledge_base(app_db_url))
+    monkeypatch.setenv("APP_DATABASE_URL", app_db_url)
+    example = (repo_root / "okb.example.toml").read_text(encoding="utf-8")
+    assert main(["-c", str(repo_root / "okb.example.toml"), "check-config"]) == 0
+    assert "app database: ok, 1 knowledge base matches the config" in capsys.readouterr().out
+
+    changed = tmp_path / "okb.toml"
+    changed.write_text(example.replace('"text-embedding-3-small"', '"text-embedding-3-large"'))
+    assert main(["-c", str(changed), "check-config"]) == 1
+    assert (
+        "model changed from 'text-embedding-3-small' to 'text-embedding-3-large'"
+        in capsys.readouterr().err
+    )
 
 
 def test_bad_config_fails_with_a_message(
