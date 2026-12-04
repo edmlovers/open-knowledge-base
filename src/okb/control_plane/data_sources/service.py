@@ -109,7 +109,9 @@ class DataSourceService:
         """
         await self._writable_knowledge_base(kb_id)
         current = await self._existing(kb_id, ds_id)
-        if current.status is not DataSourceStatus.AVAILABLE:
+        # A data source whose deletion failed can change, so that a policy of
+        # `RETAIN` lets the next deletion skip what failed (as in Bedrock).
+        if current.status is DataSourceStatus.DELETING:
             raise ConflictError(f"data source {ds_id} is being deleted")
         if settings.vector_ingestion not in (None, current.vector_ingestion):
             raise InvalidInputError(

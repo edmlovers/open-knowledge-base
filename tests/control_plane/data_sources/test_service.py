@@ -344,6 +344,20 @@ async def test_a_deletion_runs_once_and_can_be_retried(
     assert deleter.deleted == [ds.id]
 
 
+async def test_a_failed_deletion_can_retain_the_chunks_and_retry(
+    service: DataSourceService, deleter: Deleter, repository: Repository
+) -> None:
+    ds = await service.create(KB.id, settings())
+    repository.items[ds.id] = ds.model_copy(update={"status": DataSourceStatus.DELETE_UNSUCCESSFUL})
+    retained = await service.update(
+        KB.id, ds.id, settings(data_deletion_policy=DataDeletionPolicy.RETAIN)
+    )
+    assert retained.data_deletion_policy is DataDeletionPolicy.RETAIN
+    assert retained.status is DataSourceStatus.DELETE_UNSUCCESSFUL
+    await service.delete(KB.id, ds.id)
+    assert deleter.deleted == [ds.id]
+
+
 async def test_a_data_source_being_synced_cannot_move(
     service: DataSourceService, running: RunningJobs
 ) -> None:
