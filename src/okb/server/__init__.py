@@ -105,6 +105,7 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
             DBOS(config={"name": "okb", "system_database_url": db_url, "log_level": "WARNING"})
             stack.callback(DBOS.destroy)
             DBOS.launch()
+            await sync_workflows.reconcile()
             yield
 
     app = FastAPI(

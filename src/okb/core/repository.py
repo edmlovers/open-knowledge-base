@@ -66,6 +66,10 @@ class IngestionJobRepository(Protocol):
         running, and `NotFoundError` if the data source is gone."""
         ...
 
+    async def list_running(self) -> list[IngestionJob]:
+        """Every job not ended yet, of every data source."""
+        ...
+
     async def list(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, *, limit: int
     ) -> list[IngestionJob]:

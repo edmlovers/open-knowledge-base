@@ -4,14 +4,19 @@ server, DBOS on the app database, and chunks landing in pgvector."""
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
 import pytest
+from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from okb.config import AppConfig
+from okb.core.ids import DataSourceId, IngestionJobId, KnowledgeBaseId
+from okb.core.model import IngestionJob, IngestionJobStatus
+from okb.ingest.workflow import sync_workflows
 from okb.server import create_app, migrate
 from tests.conftest import S3Server, StubEmbedder
 from tests.control_plane.knowledge_bases.test_http import TOML, create_table
@@ -304,3 +309,115 @@ def test_one_job_at_a_time(
     res = client.post(f"{data_source}/ingestion-jobs")
     assert res.status_code == 409
     assert "already being synced" in res.json()["message"]
+
+
+def set_job_status(env: dict[str, str], job_id: str, status: str) -> None:
+    with psycopg.connect(env["APP_DATABASE_URL"]) as conn:
+        conn.execute("UPDATE ingestion_jobs SET status = %s WHERE id = %s", (status, job_id))
+
+
+def insert_job(env: dict[str, str], data_source: str, status: IngestionJobStatus) -> IngestionJob:
+    """A job stored as the service stores it, with no workflow started."""
+    _, _, _, kb_id, _, ds_id = data_source.split("/")
+    now = datetime.now(UTC)
+    job = IngestionJob(
+        id=IngestionJobId(uuid.uuid4()),
+        knowledge_base_id=KnowledgeBaseId(uuid.UUID(kb_id)),
+        data_source_id=DataSourceId(uuid.UUID(ds_id)),
+        status=status,
+        started_at=now,
+        updated_at=now,
+    )
+    with psycopg.connect(env["APP_DATABASE_URL"]) as conn:
+        conn.execute(
+            "INSERT INTO ingestion_jobs (id, knowledge_base_id, data_source_id, status,"
+            " statistics, failure_reasons, started_at, updated_at)"
+            " VALUES (%s, %s, %s, %s, '{}', '[]', %s, %s)",
+            (job.id, job.knowledge_base_id, job.data_source_id, status.value, now, now),
+        )
+    return job
+
+
+def test_jobs_no_workflow_will_finish_fail_at_the_next_start(
+    new_app: Callable[[], FastAPI],
+    env: dict[str, str],
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+) -> None:
+    put({"docs/a.txt": "a"})
+    ended = sync(client, data_source)["ingestionJobId"]
+    set_job_status(env, ended, "IN_PROGRESS")  # its workflow ended without saving it
+    client.__exit__(None, None, None)
+    with TestClient(new_app()) as restarted:
+        job = restarted.get(f"{data_source}/ingestion-jobs/{ended}").json()
+        assert (job["status"], job["failureReasons"]) == (
+            "FAILED",
+            ["the job ended unexpectedly; see the server log"],
+        )
+        never_began = insert_job(env, data_source, IngestionJobStatus.STARTING)
+    with TestClient(new_app()) as restarted:
+        job = restarted.get(f"{data_source}/ingestion-jobs/{never_began.id}").json()
+        assert (job["status"], job["failureReasons"]) == (
+            "FAILED",
+            ["the server stopped before the job began"],
+        )
+        assert sync(restarted, data_source)["status"] == "COMPLETE"
+
+
+def test_a_job_interrupted_by_an_upgrade_fails(
+    new_app: Callable[[], FastAPI],
+    env: dict[str, str],
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put({f"docs/{i}.txt": f"note {i}" for i in range(4)})
+    stub_embedder.delay = 0.5
+    job = client.post(f"{data_source}/ingestion-jobs").json()
+    one = f"{data_source}/ingestion-jobs/{job['ingestionJobId']}"
+    deadline = time.monotonic() + 30
+    while client.get(one).json()["statistics"]["numberOfDocumentsScanned"] < 1:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    client.__exit__(None, None, None)
+    with psycopg.connect(env["APP_DATABASE_URL"]) as conn:  # started by an older okb
+        conn.execute(
+            "UPDATE dbos.workflow_status SET application_version = 'older'"
+            " WHERE workflow_uuid = %s",
+            (job["ingestionJobId"],),
+        )
+
+    stub_embedder.delay = 0
+    with TestClient(new_app()) as restarted:
+        job = restarted.get(one).json()
+        assert (job["status"], job["failureReasons"]) == (
+            "FAILED",
+            ["the server was upgraded during the job; start it again"],
+        )
+        status = DBOS.get_workflow_status(job["ingestionJobId"])
+        assert status is not None
+        assert status.status == "CANCELLED"
+
+
+def test_a_job_failed_before_its_workflow_began_stays_failed(
+    env: dict[str, str],
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    stub_embedder: StubEmbedder,
+) -> None:
+    put({"docs/a.txt": "a"})
+    job = insert_job(env, data_source, IngestionJobStatus.FAILED)
+    embedded_before = len(stub_embedder.requests)  # creating the knowledge base embeds
+    assert client.portal is not None  # the server runs
+    client.portal.call(sync_workflows.start, job)
+    deadline = time.monotonic() + 30
+    while (status := DBOS.get_workflow_status(str(job.id))) is None or status.status != "SUCCESS":
+        assert time.monotonic() < deadline, status
+        time.sleep(0.1)
+    stored = client.get(f"{data_source}/ingestion-jobs/{job.id}").json()
+    assert stored["status"] == "FAILED"
+    assert stored["statistics"]["numberOfDocumentsScanned"] == 0
+    assert len(stub_embedder.requests) == embedded_before

@@ -12,6 +12,9 @@ from okb.core.errors import ConflictError, InternalError, NotFoundError
 from okb.core.ids import DataSourceId, IngestionJobId, KnowledgeBaseId
 from okb.core.model import IngestionJob, IngestionJobStatistics, IngestionJobStatus
 
+RUNNING = (IngestionJobStatus.STARTING, IngestionJobStatus.IN_PROGRESS, IngestionJobStatus.STOPPING)
+"""As the index `ingestion_jobs_one_running` has them."""
+
 _COLUMNS = (
     "id, knowledge_base_id, data_source_id, status, statistics, failure_reasons,"
     " started_at, updated_at"
@@ -46,6 +49,15 @@ class PgIngestionJobs:
                 ) from None
             except psycopg.errors.ForeignKeyViolation:
                 raise NotFoundError(f"data source {job.data_source_id}") from None
+
+    async def list_running(self) -> list[IngestionJob]:
+        rows = await fetch_all(
+            self._pool,
+            f"SELECT {_COLUMNS} FROM ingestion_jobs"  # noqa: S608 (constant columns)
+            " WHERE status = ANY(%s) ORDER BY started_at",
+            ([s.value for s in RUNNING],),
+        )
+        return [_from_row(row) for row in rows]
 
     async def list(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, *, limit: int

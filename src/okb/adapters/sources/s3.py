@@ -16,6 +16,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from aiobotocore.config import AioConfig
@@ -25,7 +26,7 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from okb.config import AppConfig, S3ConnectionConfig
 from okb.core.errors import InvalidInputError, StorageError
 from okb.core.model import DataSourceConfiguration, S3Configuration
-from okb.core.source import DocumentSource, FetchedObject, ListPage, SourceObject
+from okb.core.source import DocumentSource, FetchedObject, ListPage, SourceObject, check_size
 
 if TYPE_CHECKING:
     from types_aiobotocore_s3 import S3Client
@@ -238,7 +239,7 @@ class S3Source:
         }
         if token is not None:
             request["ContinuationToken"] = token
-        response = await self._call(self._client.list_objects_v2(**request))
+        response = await self._call(self._client.list_objects_v2(**request), "list")
         objects = [
             SourceObject(
                 uri=f"s3://{self._bucket}/{item['Key']}",
@@ -261,11 +262,12 @@ class S3Source:
             return False
         return not any(key.startswith(p) for p in self._prefixes[:index])
 
-    async def fetch(self, uri: str) -> FetchedObject:
+    async def fetch(self, uri: str, *, max_bytes: int) -> FetchedObject:
         key = self._key(uri)
-        response = await self._call(self._client.get_object(Bucket=self._bucket, Key=key))
+        response = await self._call(self._client.get_object(Bucket=self._bucket, Key=key), _READ)
         async with response["Body"] as body:
-            data = await self._call(body.read())
+            check_size(response.get("ContentLength", 0), max_bytes)
+            data = await self._call(body.read(), _READ)
         return FetchedObject(
             uri=uri,
             version=response.get("ETag", "").strip('"'),
@@ -279,11 +281,16 @@ class S3Source:
             raise InvalidInputError(f"{uri} is not in {self._where}")
         return uri.removeprefix(prefix)
 
-    async def _call[T](self, call: Awaitable[T]) -> T:
+    async def _call[T](self, call: Awaitable[T], verb: str) -> T:
+        """`verb`: what the call does to the bucket, for messages."""
         try:
             return await call
         except ClientError as e:
-            raise _client_error(self._where, e) from None
+            if _is_transient(e):
+                # botocore already retried it; the sync retries it later.
+                log.warning("%s is unavailable: %s", self._where, e)
+                raise StorageError(f"{self._where} is unavailable", retryable=True) from None
+            raise _client_error(self._where, e, verb) from None
         except NoCredentialsError:
             raise InvalidInputError(
                 f"{self._where}: the connection has no credentials; ask the admin to configure them"
@@ -305,11 +312,13 @@ def _parse_cursor(cursor: str | None, prefixes: int) -> tuple[int, str | None]:
     return index, token if isinstance(token, str) else None
 
 
+_READ = "read objects in"
+
 _MESSAGES = {
     "NoSuchKey": "the document is no longer in {where}",
     "NoSuchBucket": "{where} does not exist",
-    "AccessDenied": "the connection's credentials may not list {where}",
-    "AllAccessDisabled": "the connection's credentials may not list {where}",
+    "AccessDenied": "the connection's credentials may not {verb} {where}",
+    "AllAccessDisabled": "the connection's credentials may not {verb} {where}",
     "InvalidAccessKeyId": "the connection's access key is not valid for {where}",
     "SignatureDoesNotMatch": "the connection's secret key is not valid for {where}",
     "PermanentRedirect": "{where} is in another region than the connection's",
@@ -317,9 +326,21 @@ _MESSAGES = {
 }
 
 
-def _client_error(where: str, error: ClientError) -> InvalidInputError:
+_TRANSIENT_CODES = frozenset(
+    {"SlowDown", "Throttling", "ThrottlingException", "RequestTimeout", "InternalError"}
+)
+
+
+def _is_transient(error: ClientError) -> bool:
+    """Throttling and server-side failures, which may pass."""
+    code = str(error.response.get("Error", {}).get("Code", ""))
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    return code in _TRANSIENT_CODES or status >= HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+def _client_error(where: str, error: ClientError, verb: str = "list") -> InvalidInputError:
     code = str(error.response.get("Error", {}).get("Code", ""))
     template = _MESSAGES.get(code)
     if template is None:
-        return InvalidInputError(f"cannot list {where}: {code or 'unknown error'}")
-    return InvalidInputError(template.format(where=where))
+        return InvalidInputError(f"cannot {verb} {where}: {code or 'unknown error'}")
+    return InvalidInputError(template.format(where=where, verb=verb))

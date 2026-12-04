@@ -1,14 +1,15 @@
 """The ingestion steps, one function each.
 
 Each is idempotent: chunk ids are derived from the document's version and the
-configuration (ADR 0003), so redoing a step after a crash rewrites the same
-rows. The workflow (`okb.ingest.workflow`) decides which run as durable steps.
+configuration, so redoing a step after a crash rewrites the same rows. The
+workflow (`okb.ingest.workflow`) decides which run as durable steps.
 """
 
 import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 
 from okb.core.chunk import Chunker, TextChunk
 from okb.core.embedding import EmbeddingProvider, InputType
@@ -16,11 +17,14 @@ from okb.core.errors import ParseError, ProviderError
 from okb.core.ids import DataSourceId, DocumentId, KnowledgeBaseId, derive_chunk_id
 from okb.core.model import VectorIngestionConfiguration
 from okb.core.parse import ParsedDocument, ParseInput, Parser
-from okb.core.source import DocumentSource, FetchedObject, SourceObject
+from okb.core.source import DocumentSource, FetchedObject, SourceObject, check_size
 from okb.core.vector import ChunkRecord, DeleteDocument, IndexRef, VectorStore
 
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
-"""Larger documents fail without being fetched, as in Bedrock."""
+"""Larger documents fail without being read, as in Bedrock."""
+
+MAX_RATE_LIMIT_WAIT = timedelta(minutes=1)
+"""The longest an embedding call waits when the provider asks it to slow down."""
 
 PAGE_NUMBER_KEY = "x-amz-bedrock-kb-document-page-number"
 """Chunk metadata key for the page a chunk starts on, as Bedrock names it."""
@@ -58,12 +62,10 @@ def config_hash(
 
 
 async def fetch(source: DocumentSource, obj: SourceObject) -> FetchedObject:
-    if obj.size > MAX_DOCUMENT_BYTES:
-        raise ParseError(
-            f"the document is {obj.size / 2**20:.1f} MiB; "
-            f"the limit is {MAX_DOCUMENT_BYTES // 2**20} MiB"
-        )
-    return await source.fetch(obj.uri)
+    """Checks the size listed, then the source checks the size it finds: the
+    object may have changed since it was listed."""
+    check_size(obj.size, MAX_DOCUMENT_BYTES)
+    return await source.fetch(obj.uri, max_bytes=MAX_DOCUMENT_BYTES)
 
 
 async def parse(parser: Parser, fetched: FetchedObject) -> ParsedDocument:
@@ -82,7 +84,14 @@ async def chunk(chunker: Chunker, document: ParsedDocument) -> list[TextChunk]:
 async def embed(
     embedder: EmbeddingProvider, chunks: list[TextChunk], dimensions: int
 ) -> list[list[float]]:
-    vectors = await embedder.embed(InputType.DOCUMENT, [c.text for c in chunks])
+    try:
+        vectors = await embedder.embed(InputType.DOCUMENT, [c.text for c in chunks])
+    except ProviderError as e:
+        if e.retry_after is not None:
+            # The step's own backoff is seconds; a rate limit can need longer.
+            # Waiting here makes its next attempt come after what was asked.
+            await asyncio.sleep(min(e.retry_after, MAX_RATE_LIMIT_WAIT).total_seconds())
+        raise
     wrong = next((v for v in vectors if len(v) != dimensions), None)
     if wrong is not None:
         raise ProviderError(

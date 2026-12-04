@@ -53,6 +53,9 @@ class Jobs:
             raise ConflictError("already being synced")
         self.items[job.id] = job
 
+    async def list_running(self) -> list[IngestionJob]:
+        raise NotImplementedError
+
     async def list(
         self, kb_id: KnowledgeBaseId, ds_id: DataSourceId, *, limit: int
     ) -> list[IngestionJob]:

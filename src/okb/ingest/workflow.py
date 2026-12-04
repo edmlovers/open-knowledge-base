@@ -1,9 +1,10 @@
-"""Sync jobs as DBOS workflows (ADR 0005).
+"""Sync jobs as DBOS workflows.
 
 A job is one workflow, whose id is the job id. Each document goes through
 durable steps: track it, index it (fetch, parse, chunk, embed, upsert),
 commit it as indexed, delete its old version. If the server stops, DBOS
-resumes the workflow at its next start from the last completed step.
+resumes the workflow at its next start from the last completed step; if it
+was upgraded in between, the job fails instead (see `reconcile`).
 
 Step outputs are kept small (a listing page, a version), so vectors never go
 into DBOS's tables. Retryable failures (`OkbError.retryable`) are retried
@@ -19,7 +20,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from dbos import DBOS, DBOSConfiguredInstance, SetWorkflowID, error
+from dbos import DBOS, DBOSConfiguredInstance, SetWorkflowID, WorkflowStatusString, error
 
 from okb.core.chunk import Tokenizer
 from okb.core.embedding import EmbeddingProvider
@@ -51,6 +52,9 @@ log = logging.getLogger(__name__)
 
 INSTANCE_NAME = "okb-sync"
 """How DBOS finds the `SyncWorkflows` instance when it resumes a workflow."""
+
+RESUMABLE = frozenset({WorkflowStatusString.PENDING.value, WorkflowStatusString.ENQUEUED.value})
+"""DBOS statuses of a workflow that DBOS still runs or resumes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +97,10 @@ class Plan:
             index_name=storage.index_name,
             field_mapping=storage.field_mapping,
         )
+
+
+_BEGINNABLE = frozenset({IngestionJobStatus.STARTING, IngestionJobStatus.IN_PROGRESS})
+"""A job in progress already is one whose `begin` step ran but was not recorded."""
 
 
 class Outcome(StrEnum):
@@ -169,6 +177,39 @@ class SyncWorkflows(DBOSConfiguredInstance):
                 self.sync, str(job.knowledge_base_id), str(job.data_source_id), str(job.id)
             )
 
+    async def reconcile(self) -> None:
+        """Fails the jobs left running that DBOS will not finish, so they do not
+        block their data source forever. Run once DBOS is launched: the jobs
+        DBOS resumes are left alone.
+
+        A job is left over when the server stopped before queuing it, when its
+        workflow ended without saving the job's status (the app database was
+        unreachable), or when the server was upgraded mid-job: DBOS resumes
+        only the workflows of the code version that started them.
+        """
+        d = self._deps
+        for job in await d.jobs.list_running():
+            workflow = await DBOS.get_workflow_status_async(str(job.id))
+            if workflow is None:
+                why = "the server stopped before the job began"
+            elif workflow.status not in RESUMABLE:
+                why = "the job ended unexpectedly; see the server log"
+            elif workflow.app_version != DBOS.application_version:
+                await DBOS.cancel_workflow_async(str(job.id))
+                why = "the server was upgraded during the job; start it again"
+            else:
+                continue
+            log.warning("ingestion job %s: %s", job.id, why)
+            await d.jobs.update(
+                job.model_copy(
+                    update={
+                        "status": IngestionJobStatus.FAILED,
+                        "failure_reasons": [*job.failure_reasons, why],
+                        "updated_at": d.clock(),
+                    }
+                )
+            )
+
     # ------------------------------------------------------------ workflow --
 
     @DBOS.workflow()
@@ -181,27 +222,23 @@ class SyncWorkflows(DBOSConfiguredInstance):
         stats = IngestionJobStatistics()
         try:
             plan = await self.begin(job)
-        except Exception as e:  # noqa: BLE001 (any failure ends the job, saying why)
-            await self.finish(job, IngestionJobStatus.FAILED, stats, reason(e))
-            return
-        if plan is None:  # the job, or its data source, was deleted
-            return
-
-        cursor: str | None = None
-        while True:
-            try:
-                page = await self.list_page(plan, cursor)
-            except Exception as e:  # noqa: BLE001 (any failure ends the job, saying why)
-                await self.finish(job, IngestionJobStatus.FAILED, stats, reason(e))
+            if plan is None:  # deleted with its data source, or no longer starting
                 return
-            for obj in page.objects:
-                stats = count(stats, await self._document(plan, obj))
-                if not await self.save_progress(job, stats):
-                    return  # the job was deleted with its data source
-            cursor = page.next_cursor
-            if cursor is None:
-                break
-        await self.finish(job, IngestionJobStatus.COMPLETE, stats, None)
+            cursor: str | None = None
+            while True:
+                page = await self.list_page(plan, cursor)
+                for obj in page.objects:
+                    stats = count(stats, await self._document(plan, obj))
+                    if not await self.save_progress(job, stats):
+                        return  # the job was deleted with its data source
+                cursor = page.next_cursor
+                if cursor is None:
+                    break
+            await self.finish(job, IngestionJobStatus.COMPLETE, stats, None)
+        except Exception as e:  # noqa: BLE001 (any failure ends the job, saying why)
+            # Left running, the job would block every later sync of its data
+            # source. If this fails too, `reconcile` ends it at the next start.
+            await self.finish(job, IngestionJobStatus.FAILED, stats, reason(e))
 
     async def _document(self, plan: Plan, obj: SourceObject) -> Outcome:
         """One document, through every step. Not a step itself: its steps are."""
@@ -231,9 +268,12 @@ class SyncWorkflows(DBOSConfiguredInstance):
         """Reads what the job works with and marks it in progress."""
         d = self._deps
         stored = await d.jobs.get(job.knowledge_base_id, job.data_source_id, job.job_id)
+        if stored is None or stored.status not in _BEGINNABLE:
+            # Gone, or failed by the service when queuing it seemed to fail.
+            return None
         kb = await d.knowledge_bases.get(job.knowledge_base_id)
         ds = await d.data_sources.get(job.knowledge_base_id, job.data_source_id)
-        if stored is None or kb is None or ds is None:
+        if kb is None or ds is None:
             return None
         if kb.embedding.model_id not in d.embedders:
             raise ConfigError(

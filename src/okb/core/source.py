@@ -4,6 +4,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
+from okb.core.errors import ParseError
 from okb.core.model import DataSourceConfiguration
 
 
@@ -39,7 +40,17 @@ class DocumentSource(Protocol):
         files are not returned as documents."""
         ...
 
-    async def fetch(self, uri: str) -> FetchedObject: ...
+    async def fetch(self, uri: str, *, max_bytes: int) -> FetchedObject:
+        """Reads a document. Fails with `ParseError` (see `check_size`) without
+        reading it if it is larger than `max_bytes`."""
+        ...
+
+
+def check_size(size: int, max_bytes: int) -> None:
+    if size > max_bytes:
+        raise ParseError(
+            f"the document is {size / 2**20:.1f} MiB; the limit is {max_bytes / 2**20:g} MiB"
+        )
 
 
 class SourceAccess(Protocol):

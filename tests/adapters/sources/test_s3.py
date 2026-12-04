@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from okb.adapters.sources.s3 import S3Access, S3Connection, S3Credentials
+from okb.adapters.sources.s3 import S3Access, S3Connection, S3Credentials, S3Source
 from okb.config import AppConfig, S3ConnectionConfig
-from okb.core.errors import InvalidInputError, StorageError
+from okb.core.errors import InvalidInputError, ParseError, StorageError
 from okb.core.model import DataSourceConfiguration
 from okb.core.source import DocumentSource
 from tests.conftest import S3Server
@@ -217,7 +217,7 @@ async def test_the_etag_is_the_version(s3_server: S3Server, bucket: str) -> None
     s3_server.put(bucket, {"a.txt": "hello"})
     async with access(s3_server).open(configuration(bucket)) as source:
         listed = (await source.list(None)).objects[0]
-        fetched = await source.fetch(listed.uri)
+        fetched = await source.fetch(listed.uri, max_bytes=1000)
     assert listed.version == fetched.version == hashlib.md5(b"hello").hexdigest()  # noqa: S324
     assert (listed.uri, listed.size) == (f"s3://{bucket}/a.txt", 5)
     assert fetched.data == b"hello"
@@ -226,14 +226,52 @@ async def test_the_etag_is_the_version(s3_server: S3Server, bucket: str) -> None
 async def test_fetch_errors(s3_server: S3Server, bucket: str) -> None:
     async with access(s3_server).open(configuration(bucket)) as source:
         with pytest.raises(InvalidInputError, match="no longer in bucket"):
-            await source.fetch(f"s3://{bucket}/gone.txt")
+            await source.fetch(f"s3://{bucket}/gone.txt", max_bytes=1000)
         with pytest.raises(InvalidInputError, match="is not in bucket"):
-            await source.fetch("s3://elsewhere/a.txt")
+            await source.fetch("s3://elsewhere/a.txt", max_bytes=1000)
         with pytest.raises(InvalidInputError, match="not a listing cursor"):
             await source.list("[7, null]")
     with pytest.raises(InvalidInputError, match="unknown S3 connection"):
         async with access(s3_server).open(configuration(bucket, "nope")):
             pass
+
+
+async def test_a_document_larger_than_the_limit_is_not_read(
+    s3_server: S3Server, bucket: str
+) -> None:
+    s3_server.put(bucket, {"big.txt": "x" * 2000})
+    async with access(s3_server).open(configuration(bucket)) as source:
+        with pytest.raises(ParseError, match="the limit is"):
+            await source.fetch(f"s3://{bucket}/big.txt", max_bytes=1000)
+
+
+def failing_source() -> S3Source:
+    s3 = configuration("docs").s3_configuration
+    return S3Source(None, s3, "test")  # type: ignore[arg-type]  # no call reaches it
+
+
+async def raising(code: str, status: int) -> None:
+    response: Any = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}
+    raise ClientError(response, "GetObject")
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("SlowDown", 503), ("InternalError", 500), ("ServiceUnavailable", 503), ("Throttling", 400)],
+)
+async def test_throttling_and_server_failures_are_retryable(code: str, status: int) -> None:
+    with pytest.raises(StorageError, match="is unavailable") as raised:
+        await failing_source()._call(raising(code, status), "list")
+    assert raised.value.retryable
+
+
+async def test_a_failed_read_says_read() -> None:
+    with pytest.raises(InvalidInputError) as raised:
+        await failing_source()._call(raising("AccessDenied", 403), "read objects in")
+    assert raised.value.message == (
+        "the connection's credentials may not read objects in bucket 'docs' on S3 connection 'test'"
+    )
+    assert not raised.value.retryable
 
 
 async def test_an_unreachable_endpoint_is_retryable() -> None:

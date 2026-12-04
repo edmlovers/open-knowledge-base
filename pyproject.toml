@@ -144,7 +144,7 @@ filterwarnings = [
     "error",
     # LiteLLM's GitHub Copilot module, imported on the first call once LiteLLM
     # was imported in an earlier test (the tokenizer loads it).
-    "ignore:Items .* on TypedDict class .* are using the `ReadOnly` qualifier:UserWarning",
+    "ignore:Items? .* on TypedDict class .* (is|are) using the `ReadOnly` qualifier:UserWarning",
 ]
 
 [tool.coverage.run]
