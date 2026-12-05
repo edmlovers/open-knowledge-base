@@ -1,8 +1,10 @@
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from okb.core import errors
+from okb.server.data_plane import BedrockRoute
 from okb.server.errors import install
 
 
@@ -29,3 +31,54 @@ def test_maps_domain_errors_to_http(error: errors.OkbError, status: int, message
 
     res = TestClient(app, raise_server_exceptions=False).get("/boom")
     assert (res.status_code, res.json()) == (status, {"message": message})
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code", "message"),
+    [
+        (errors.InvalidInputError("bad"), 400, "ValidationException", "bad"),
+        (errors.UnsupportedError("no hybrid"), 400, "ValidationException", "no hybrid"),
+        (errors.NotFoundError("kb 1"), 404, "ResourceNotFoundException", "kb 1"),
+        (errors.ConflictError("busy"), 409, "ConflictException", "busy"),
+        (errors.ProviderError("down", retryable=True), 424, "DependencyFailedException", "down"),
+        (
+            errors.StorageError("db", retryable=True),
+            500,
+            "InternalServerException",
+            "Internal Server Error",
+        ),
+        (
+            errors.ConfigError("OPENAI_API_KEY is not set"),
+            500,
+            "InternalServerException",
+            "Internal Server Error",
+        ),
+    ],
+)
+def test_data_plane_errors_take_the_aws_shape(
+    error: errors.OkbError, status: int, code: str, message: str
+) -> None:
+    app = FastAPI()
+    install(app)
+    router = APIRouter(route_class=BedrockRoute)
+
+    @router.post("/boom")
+    def boom(_body: Body) -> None:
+        raise error
+
+    app.include_router(router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    res = client.post("/boom", json={"count": 1})
+    assert (res.status_code, res.headers["x-amzn-ErrorType"], res.json()) == (
+        status,
+        code,
+        {"message": message},
+    )
+    res = client.post("/boom", json={"count": "x"})
+    assert (res.status_code, res.headers["x-amzn-ErrorType"]) == (400, "ValidationException")
+    assert res.json()["message"].startswith("count: ")
+
+
+class Body(BaseModel):
+    count: int
