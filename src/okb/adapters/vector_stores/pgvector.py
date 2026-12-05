@@ -10,6 +10,7 @@ fixed-name bookkeeping columns, an HNSW (or IVFFlat) index on the vector and a
 `tsvector` column for the keyword side of hybrid search (fused with RRF).
 """
 
+import math
 import re
 from collections.abc import Iterable
 
@@ -362,6 +363,8 @@ class PgVectorStore:
                 score=1.0 - distance / 2.0,
             )
             for chunk_id, doc_id, ds_id, uri, text, metadata, distance in rows
+            # A zero vector has no direction: its distance is NaN (sorted last).
+            if not math.isnan(distance)
         ]
 
     async def document_versions(

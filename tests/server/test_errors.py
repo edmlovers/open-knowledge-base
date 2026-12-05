@@ -82,3 +82,21 @@ def test_data_plane_errors_take_the_aws_shape(
 
 class Body(BaseModel):
     count: int
+
+
+def test_unexpected_data_plane_errors_take_the_aws_shape() -> None:
+    app = FastAPI()
+    install(app)
+    router = APIRouter(route_class=BedrockRoute)
+
+    @router.post("/boom")
+    def boom() -> None:
+        raise ValueError("secret detail")
+
+    app.include_router(router)
+    res = TestClient(app, raise_server_exceptions=False).post("/boom")
+    assert (res.status_code, res.headers["x-amzn-ErrorType"], res.json()) == (
+        500,
+        "InternalServerException",
+        {"message": "Internal Server Error"},
+    )

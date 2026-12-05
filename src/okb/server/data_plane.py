@@ -53,6 +53,8 @@ def error_response(exc: errors.OkbError) -> JSONResponse:
         log.error("request failed: %s", exc, exc_info=exc)
         # Internal details (SQL, environment variable names) stay on the server.
         return aws_error(code, status, status.phrase)
+    if isinstance(exc, errors.ProviderError):
+        log.warning("request failed: %s", exc)
     return aws_error(code, status, exc.message)
 
 
@@ -71,6 +73,10 @@ class BedrockRoute(APIRoute):
                 return aws_error(*VALIDATION, describe_validation_errors(e.errors()))
             except errors.OkbError as e:
                 return error_response(e)
+            except Exception:
+                # Anything else is our fault; the SDK still needs an AWS error.
+                log.exception("request failed")
+                return aws_error(*INTERNAL, INTERNAL[1].phrase)
 
         return handler
 

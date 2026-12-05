@@ -39,7 +39,8 @@ class QueryType(StrEnum):
 
 
 class KnowledgeBaseQuery(ApiModel):
-    text: Annotated[str, StringConstraints(min_length=1, max_length=MAX_QUERY_LENGTH)]
+    text: Annotated[str, StringConstraints(max_length=MAX_QUERY_LENGTH, pattern=r"\S")]
+    """Not blank."""
     type: QueryType = QueryType.TEXT
     """Bedrock also takes images; okb only text."""
 

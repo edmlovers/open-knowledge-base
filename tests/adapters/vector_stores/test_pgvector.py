@@ -329,6 +329,22 @@ async def test_finds_the_nearest_chunks_by_cosine(
     assert last.score == pytest.approx(0.0)
 
 
+async def test_skips_chunks_without_a_direction(store: PgVectorStore, vector_db_url: str) -> None:
+    run(vector_db_url, *create_table_sql("zero", FieldMapping(), 8))
+    ref = spec("zero").index
+    ds, doc = new_data_source_id(), new_document_id()
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{1:032x}", doc, ds, "v1", "zero"), embedding=vector(0, 0)),
+            replace(chunk(f"{2:032x}", doc, ds, "v1", "one"), embedding=vector(1, 0)),
+        ],
+    )
+
+    assert [c.text for c in await store.query(ref, semantic(vector(1, 0), 5))] == ["one"]
+    assert await store.query(ref, semantic(vector(0, 0), 5)) == []
+
+
 async def test_returns_more_results_than_hnsw_scans_by_default(
     store: PgVectorStore, vector_db_url: str
 ) -> None:

@@ -170,3 +170,9 @@ async def test_a_model_or_store_this_server_lacks_is_a_config_error() -> None:
 async def test_a_vector_of_the_wrong_size_is_a_provider_error() -> None:
     with pytest.raises(ProviderError, match="returned 3 dimensions, expected 2"):
         await service(Repository(KB), Embedder([1.0, 0.0, 0.0])).retrieve(KB.id, request())
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+def test_a_blank_query_is_invalid(text: str) -> None:
+    with pytest.raises(ValueError, match="text"):
+        RetrieveRequest.model_validate({"retrievalQuery": {"text": text}})

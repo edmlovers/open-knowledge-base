@@ -164,6 +164,7 @@ def test_an_unknown_knowledge_base_is_not_found(bedrock: Any) -> None:
     ("request_", "message"),
     [
         ({"retrievalQuery": {"text": ""}}, "retrievalQuery.text"),
+        ({"retrievalQuery": {"text": "   "}}, "retrievalQuery.text"),
         (
             {
                 "retrievalQuery": {"text": "apple"},
