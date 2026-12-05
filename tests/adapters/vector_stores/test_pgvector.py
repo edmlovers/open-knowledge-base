@@ -411,12 +411,58 @@ async def test_hybrid_scores_one_for_a_chunk_first_in_both_lists(
     assert best.score == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("text", ["", "?!", "nothing matches", "a & b | !c 'd':*"])
+@pytest.mark.parametrize(
+    "text", ["", "?!", "the of and", "nothing matches", "a & b | !c 'd':* x\\y it's"]
+)
 async def test_hybrid_search_without_keyword_matches_is_semantic_order(
     store: PgVectorStore, keywords: IndexRef, text: str
 ) -> None:
     found = await store.query(keywords, hybrid(vector(1, 0), text, 3))
     assert [c.text for c in found] == [f"general notes about topic {i}" for i in range(3)]
+
+
+async def test_hybrid_search_ignores_stopwords(store: PgVectorStore, vector_db_url: str) -> None:
+    run(vector_db_url, *create_table_sql("stopwords", FieldMapping(), 8))
+    ref = spec("stopwords").index
+    ds, doc = new_data_source_id(), new_document_id()
+    # The vectors rank the keyword chunk last; the prose repeats the
+    # question's common words.
+    texts = [f"what does it do? what does it {i} do? what does it mean?" for i in range(9)]
+    texts.append("error code XR-7731: disk full")
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=vector(1, i))
+            for i, text in enumerate(texts)
+        ],
+    )
+
+    [best] = await store.query(ref, hybrid(vector(1, 0), "what does xr-7731 do", 1))
+
+    assert best.text == "error code XR-7731: disk full"
+
+
+async def test_hybrid_search_parses_the_query_as_text_search_is_generated(
+    store: PgVectorStore, vector_db_url: str
+) -> None:
+    statements = create_table_sql("english", FieldMapping(), 8)
+    statements[1] = statements[1].replace("'simple'", "'english'")
+    run(vector_db_url, *statements)
+    ref = spec("english").index
+    ds, doc = new_data_source_id(), new_document_id()
+    texts = [f"notes {i}" for i in range(5)] + ["she was running fast"]
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=vector(1, i))
+            for i, text in enumerate(texts)
+        ],
+    )
+
+    # Stemmed as the chunks were: "runs" and "running" are both "run".
+    [best] = await store.query(ref, hybrid(vector(1, 0), "who runs", 1))
+
+    assert best.text == "she was running fast"
 
 
 async def test_hybrid_search_applies_the_filter_to_both_sides(

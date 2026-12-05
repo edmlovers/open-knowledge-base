@@ -75,6 +75,24 @@ either."""
 
 RRF_K = DEFAULT_K
 
+DEFAULT_TEXT_SEARCH_CONFIG = "simple"
+"""The text search config of `create_table_sql`'s `text_search`, and the one
+used when a table's config cannot be read from its generation expression."""
+
+_TEXT_SEARCH_CONFIG = re.compile(r"to_tsvector\('([a-z_][a-z0-9_.]*)'::regconfig")
+
+KEYWORD_QUERY_SQL = (
+    "SELECT coalesce(string_agg("
+    # Quote each lexeme ('' and \\ escaped), so no word is read as an operator.
+    r"'''' || replace(replace(w, '\', '\\'), '''', '''''') || '''', ' | '), '')"
+    " FROM unnest(tsvector_to_array(to_tsvector(%(config)s::regconfig, %(text)s))) AS w"
+    " WHERE ts_lexize('english_stem', w) IS DISTINCT FROM '{}'"
+)
+"""The query text as a `tsquery` matching any of its words, parsed with the
+table's config, without English stopwords (which `english_stem` lexizes to
+nothing): they match most chunks, which makes ranking slow and noisy. `''`
+if no word is left."""
+
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
@@ -119,6 +137,8 @@ class PgVectorStore:
         self._pool = pool
         self._store_id = store_id
         """The store's catalog id, for the commands error messages suggest."""
+        self._text_search_configs: dict[str, str] = {}
+        """Each table's `text_search` config, by table name, read once."""
 
     @classmethod
     def lazy(cls, url: str, *, store_id: str | None = None, timeout: float = 10.0) -> PgVectorStore:
@@ -341,10 +361,11 @@ class PgVectorStore:
         as OpenSearch's `cosinesimil` space (Bedrock's default store) scores it.
 
         A hybrid search also ranks the chunks whose `text_search` matches any
-        word of the query text (by `ts_rank_cd`), with the same filter, and
-        fuses both lists with Reciprocal Rank Fusion. Its score is the RRF
-        score divided by the best possible one, so it is in [0, 1] as well: 1
-        for a chunk first in both lists.
+        word of the query text but English stopwords (by `ts_rank_cd`), parsing
+        it with `text_search`'s own config, with the same filter, and fuses
+        both lists with Reciprocal Rank Fusion. Its score is the RRF score
+        divided by the best possible one, so it is in [0, 1] as well: 1 for a
+        chunk first in both lists.
         """
         f = index.field_mapping
         check_names(index.index_name, f)
@@ -368,7 +389,7 @@ class PgVectorStore:
                         # A zero vector has no direction: its distance is NaN (sorted last).
                         if not math.isnan(distance)
                     ]
-                matching = await search.rows(conn, search.keyword(query.text))
+                matching = await self._keyword_rows(conn, index.index_name, search, query.text)
         except psycopg.Error as e:
             raise _storage_error(e) from e
         return _fuse(
@@ -378,6 +399,36 @@ class PgVectorStore:
             ],
             query.limit,
         )
+
+    async def _keyword_rows(
+        self, conn: psycopg.AsyncConnection, table: str, search: _Search, text: str
+    ) -> list[tuple[Any, ...]]:
+        config = await self._text_search_config(conn, table)
+        row = await (
+            await conn.execute(KEYWORD_QUERY_SQL, {"config": config, "text": text})
+        ).fetchone()
+        words = row[0] if row else ""
+        if not words:
+            return []
+        return await search.rows(conn, search.keyword(words))
+
+    async def _text_search_config(self, conn: psycopg.AsyncConnection, table: str) -> str:
+        """The config in `text_search`'s generation expression, so query words
+        are parsed (and stemmed) as the chunks' words were."""
+        config = self._text_search_configs.get(table)
+        if config is None:
+            row = await (
+                await conn.execute(
+                    "SELECT pg_get_expr(e.adbin, e.adrelid) FROM pg_attrdef e"
+                    " JOIN pg_attribute a ON a.attrelid = e.adrelid AND a.attnum = e.adnum"
+                    " WHERE e.adrelid = to_regclass(%s) AND a.attname = 'text_search'",
+                    (table,),
+                )
+            ).fetchone()
+            found = _TEXT_SEARCH_CONFIG.search(row[0]) if row else None
+            config = found.group(1) if found else DEFAULT_TEXT_SEARCH_CONFIG
+            self._text_search_configs[table] = config
+        return config
 
     async def document_versions(
         self,
@@ -435,20 +486,15 @@ class _Search:
         statement = f"WITH found AS MATERIALIZED ({statement}) SELECT * FROM found ORDER BY rank"  # noqa: S608 (checked names)
         return statement, {"vector": _vector(embedding)}
 
-    def keyword(self, text: str) -> tuple[str, dict[str, object]]:
-        """Chunks with any word of the text, by `ts_rank_cd`, best first.
-
-        `plainto_tsquery` needs every word; its `&`s become `|`s. Its output
-        quotes each lexeme, and the `simple` parser never puts a space in one,
-        so the replacement only touches operators.
-        """
-        words = "replace(plainto_tsquery('simple', %(text)s)::text, ' & ', ' | ')::tsquery"
+    def keyword(self, words: str) -> tuple[str, dict[str, object]]:
+        """Chunks matching `words` (a `tsquery`), by `ts_rank_cd`, best first;
+        ties by primary key, so the same chunks make the cut every time."""
         statement = self._select(
-            f"ts_rank_cd(text_search, {words})",
-            f"text_search @@ {words} AND {self._where}",
-            "DESC",
+            "ts_rank_cd(text_search, %(words)s::tsquery)",
+            f"text_search @@ %(words)s::tsquery AND {self._where}",
+            f"DESC, {_quote(self._fields.primary_key_field)}",
         )
-        return statement, {"text": text}
+        return statement, {"words": words}
 
     def _select(self, rank: str, where: str, order: str) -> str:
         f = self._fields
