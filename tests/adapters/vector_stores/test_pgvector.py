@@ -419,6 +419,8 @@ async def test_hybrid_search_without_keyword_matches_is_semantic_order(
 ) -> None:
     found = await store.query(keywords, hybrid(vector(1, 0), text, 3))
     assert [c.text for c in found] == [f"general notes about topic {i}" for i in range(3)]
+    # Scored as when only the vector list counts.
+    assert found[0].score == pytest.approx(1.0)
 
 
 async def test_hybrid_search_ignores_stopwords(store: PgVectorStore, vector_db_url: str) -> None:
@@ -450,7 +452,7 @@ async def test_hybrid_search_parses_the_query_as_text_search_is_generated(
     run(vector_db_url, *statements)
     ref = spec("english").index
     ds, doc = new_data_source_id(), new_document_id()
-    texts = [f"notes {i}" for i in range(5)] + ["she was running fast"]
+    texts = [f"notes {i}" for i in range(5)] + ["she was running fast", "recycle tin cans"]
     await store.upsert(
         ref,
         [
@@ -461,8 +463,11 @@ async def test_hybrid_search_parses_the_query_as_text_search_is_generated(
 
     # Stemmed as the chunks were: "runs" and "running" are both "run".
     [best] = await store.query(ref, hybrid(vector(1, 0), "who runs", 1))
-
     assert best.text == "she was running fast"
+
+    # "cans" stems to "can", an English stopword; the chunks hold "can" too.
+    [best] = await store.query(ref, hybrid(vector(1, 0), "cans", 1))
+    assert best.text == "recycle tin cans"
 
 
 async def test_hybrid_search_applies_the_filter_to_both_sides(

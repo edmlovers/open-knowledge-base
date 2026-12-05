@@ -84,14 +84,17 @@ _TEXT_SEARCH_CONFIG = re.compile(r"to_tsvector\('([a-z_][a-z0-9_.]*)'::regconfig
 KEYWORD_QUERY_SQL = (
     "SELECT coalesce(string_agg("
     # Quote each lexeme ('' and \\ escaped), so no word is read as an operator.
-    r"'''' || replace(replace(w, '\', '\\'), '''', '''''') || '''', ' | '), '')"
-    " FROM unnest(tsvector_to_array(to_tsvector(%(config)s::regconfig, %(text)s))) AS w"
-    " WHERE ts_lexize('english_stem', w) IS DISTINCT FROM '{}'"
+    r"'''' || replace(replace(l, '\', '\\'), '''', '''''') || '''', ' | '), '')"
+    " FROM (SELECT DISTINCT l"
+    "  FROM unnest(tsvector_to_array(to_tsvector('simple', %(text)s))) AS w,"
+    "   unnest(tsvector_to_array(to_tsvector(%(config)s::regconfig, w))) AS l"
+    "  WHERE ts_lexize('english_stem', w) IS DISTINCT FROM '{}') AS words"
 )
 """The query text as a `tsquery` matching any of its words, parsed with the
-table's config, without English stopwords (which `english_stem` lexizes to
-nothing): they match most chunks, which makes ranking slow and noisy. `''`
-if no word is left."""
+table's config. English stopwords (which `english_stem` lexizes to nothing)
+are left out, before stemming: they match most chunks, which makes ranking
+slow and noisy. On tables of another language, words spelled like English
+stopwords are left out too. `''` if no word is left."""
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
@@ -365,7 +368,8 @@ class PgVectorStore:
         it with `text_search`'s own config, with the same filter, and fuses
         both lists with Reciprocal Rank Fusion. Its score is the RRF score
         divided by the best possible one, so it is in [0, 1] as well: 1 for a
-        chunk first in both lists.
+        chunk first in both lists, or first in the vector list when no chunk
+        has a query word.
         """
         f = index.field_mapping
         check_names(index.index_name, f)
@@ -531,9 +535,10 @@ def _scored(row: list[Any], score: float) -> ScoredChunk:
 
 
 def _fuse(lists: list[list[ScoredChunk]], limit: int) -> list[ScoredChunk]:
-    """The best `limit` chunks of the ranked lists by RRF, scored in [0, 1]."""
+    """The best `limit` chunks of the ranked lists by RRF, scored in [0, 1]:
+    1 for a chunk first in every list that found anything."""
     chunks = {c.id: c for ranked in lists for c in ranked}
-    best = len(lists) / (RRF_K + 1)
+    best = max(1, sum(1 for ranked in lists if ranked)) / (RRF_K + 1)
     fused = reciprocal_rank_fusion(([c.id for c in ranked] for ranked in lists), k=RRF_K)
     return [replace(chunks[chunk_id], score=score / best) for chunk_id, score in fused[:limit]]
 
