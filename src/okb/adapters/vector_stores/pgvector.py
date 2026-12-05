@@ -10,6 +10,7 @@ fixed-name bookkeeping columns, an HNSW (or IVFFlat) index on the vector and a
 `tsvector` column for the keyword side of hybrid search (fused with RRF).
 """
 
+import math
 import re
 from collections.abc import Iterable
 
@@ -20,8 +21,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
 from okb.core.filter import FilterOp
-from okb.core.ids import DataSourceId, DocumentId
-from okb.core.model import FieldMapping
+from okb.core.ids import ChunkId, DataSourceId, DocumentId
+from okb.core.model import FieldMapping, SearchType
 from okb.core.vector import (
     ChunkRecord,
     DeleteDataSource,
@@ -57,6 +58,9 @@ PRIMARY_KEY_TYPES = ("text", "character varying", "uuid")
 DISTANCE_OPS = "vector_cosine_ops"
 """okb ranks chunks by cosine distance (`<=>`), so the vector index must be
 built with this operator class or searches cannot use it."""
+
+DEFAULT_EF_SEARCH = 40
+"""pgvector's default `hnsw.ef_search`: queries asking for more raise it."""
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
@@ -316,8 +320,52 @@ class PgVectorStore:
         except psycopg.Error as e:
             raise _storage_error(e) from e
 
-    async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:  # noqa: ARG002 (not yet)
-        raise _not_yet("querying chunks")
+    async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:
+        """The chunks nearest to the query vector by cosine distance, best first.
+
+        The score is `1 - distance / 2`, the cosine similarity mapped to [0, 1]
+        as OpenSearch's `cosinesimil` space (Bedrock's default store) scores it.
+        """
+        if query.search_type is not SearchType.SEMANTIC:
+            raise _not_yet("hybrid search")
+        if query.filter is not None:
+            raise _not_yet("metadata filters")
+        f = index.field_mapping
+        check_names(index.index_name, f)
+        statement = (
+            # A `uuid` key reads back as 8-4-4-4-12; okb's ids are the bare 32 digits.
+            f"SELECT replace({_quote(f.primary_key_field)}::text, '-', ''),"  # noqa: S608 (checked names)
+            " document_id, data_source_id,"
+            f" source_uri, {_quote(f.text_field)}, {_quote(f.metadata_field)},"
+            f" {_quote(f.vector_field)} <=> %(vector)s::vector AS distance"
+            f" FROM {_quote_table(index.index_name)}"
+            " ORDER BY distance LIMIT %(limit)s"
+        )
+        params = {"vector": _vector(query.embedding), "limit": query.limit}
+        try:
+            async with self._pool.connection() as conn, conn.transaction():
+                # An HNSW scan returns at most `ef_search` rows (40 by default).
+                await conn.execute(
+                    "SELECT set_config('hnsw.ef_search', %s, true)",
+                    (str(max(DEFAULT_EF_SEARCH, query.limit)),),
+                )
+                rows = await (await conn.execute(sql.SQL(statement), params)).fetchall()
+        except psycopg.Error as e:
+            raise _storage_error(e) from e
+        return [
+            ScoredChunk(
+                id=ChunkId(chunk_id),
+                document_id=DocumentId(doc_id),
+                data_source_id=DataSourceId(ds_id),
+                source_uri=uri,
+                text=text,
+                metadata=metadata,
+                score=1.0 - distance / 2.0,
+            )
+            for chunk_id, doc_id, ds_id, uri, text, metadata, distance in rows
+            # A zero vector has no direction: its distance is NaN (sorted last).
+            if not math.isnan(distance)
+        ]
 
     async def document_versions(
         self,

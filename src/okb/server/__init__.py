@@ -7,7 +7,8 @@ services. Routes:
 - `/v1/...`: control plane (knowledge bases, data sources, ingestion jobs,
   catalog), described by OpenAPI
 - `/v1/openapi.json`: the OpenAPI document of the control plane
-- Bedrock Agent Runtime data plane (`Retrieve`, document ingestion)
+- `/knowledgebases/...`: Bedrock Agent Runtime data plane (`Retrieve`, then
+  document ingestion), also in the OpenAPI document
 - `/`: the UI
 """
 
@@ -54,7 +55,8 @@ from okb.control_plane.knowledge_bases.service import (
 from okb.core.errors import ConfigError, StorageError
 from okb.core.vector import VectorStoreCapabilities
 from okb.ingest.workflow import SyncDeps, sync_workflows
-from okb.server import errors
+from okb.query.retrieve import RetrieveService
+from okb.server import data_plane, errors
 from okb.server.bootstrap import app_db_url, pgvector_store
 
 log = logging.getLogger(__name__)
@@ -132,6 +134,10 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
                 "description": "What syncs found in a data source, and how indexing went",
             },
             {
+                "name": data_plane.TAG,
+                "description": "Bedrock Agent Runtime APIs, for the official AWS SDK",
+            },
+            {
                 "name": catalog_http.TAG,
                 "description": "Options declared by the admin in the config file",
             },
@@ -189,6 +195,10 @@ def create_app(config: AppConfig, env: Mapping[str, str]) -> FastAPI:
     app.include_router(ingestion_jobs_http.router, prefix="/v1")
     app.include_router(documents_http.router, prefix="/v1")
     app.include_router(catalog_http.router, prefix="/v1")
+    app.state.retrieve = RetrieveService(
+        knowledge_bases=knowledge_bases, embedders=embedders, vector_stores=vector_stores
+    )
+    app.include_router(data_plane.router)
     errors.install(app)
 
     @app.get("/healthz", response_class=PlainTextResponse, include_in_schema=False)

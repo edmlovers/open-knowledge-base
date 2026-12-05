@@ -170,11 +170,34 @@ An embedding model entry used by a knowledge base is **immutable**. Changing its
 
 | API | Status |
 |---|---|
-| `Retrieve` | Planned for v1 |
+| `Retrieve` | Semantic search; filters, hybrid search and reranking planned for v1 |
 | `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
 | `StartIngestionJob` / `StopIngestionJob` / `GetIngestionJob` / `ListIngestionJobs` equivalents | In the control-plane API |
 | `RetrieveAndGenerate` (+ streaming) | Later |
 | Control plane (`CreateKnowledgeBase`, IAM, ARNs) | Not planned: Open Knowledge Base has its own REST API |
+
+Point the AWS SDK at the server; nothing else changes. Requests are not authenticated, so any credentials do:
+
+```python
+import boto3
+
+client = boto3.client(
+    "bedrock-agent-runtime",
+    endpoint_url="http://127.0.0.1:8080",
+    region_name="us-east-1",
+    aws_access_key_id="unused",
+    aws_secret_access_key="unused",
+)
+response = client.retrieve(
+    knowledgeBaseId="<knowledge base id from the UI>",
+    retrievalQuery={"text": "How do I rotate the keys?"},
+    retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": 5}},
+)
+for result in response["retrievalResults"]:
+    print(result["score"], result["location"]["s3Location"]["uri"])
+```
+
+Scores are cosine similarities mapped to 0–1, as OpenSearch (Bedrock's default store) computes them. Request fields okb does not support yet are refused with a `ValidationException` rather than ignored.
 
 ## Roadmap
 

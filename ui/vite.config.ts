@@ -14,6 +14,7 @@ export default defineConfig({
     proxy: {
       '/v1': api,
       '/healthz': api,
+      '/knowledgebases': api,
     },
   },
 })

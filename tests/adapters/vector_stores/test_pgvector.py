@@ -1,10 +1,12 @@
 from collections.abc import AsyncIterator
+from dataclasses import replace
 
 import psycopg
 import pytest
 
 from okb.adapters.vector_stores.pgvector import PgVectorStore, create_table_sql
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
+from okb.core.filter import Equals
 from okb.core.ids import (
     ChunkId,
     DataSourceId,
@@ -13,14 +15,16 @@ from okb.core.ids import (
     new_document_id,
     new_knowledge_base_id,
 )
-from okb.core.model import FieldMapping
+from okb.core.model import FieldMapping, SearchType
 from okb.core.vector import (
     ChunkRecord,
     DeleteDataSource,
     DeleteDocument,
     IndexRef,
     IndexSpec,
+    ScoredChunk,
     StoredDocumentVersion,
+    VectorQuery,
 )
 
 CUSTOM = FieldMapping(
@@ -280,10 +284,100 @@ async def test_write_failures_are_storage_errors(store: PgVectorStore) -> None:
         await store.document_versions(ref, ds)
 
 
-async def test_queries_are_not_there_yet(store: PgVectorStore) -> None:
-    with pytest.raises(UnsupportedError):
-        await store.query(spec().index, None)  # type: ignore[arg-type]
+def vector(x: float, y: float) -> list[float]:
+    return [x, y, 0, 0, 0, 0, 0, 0]
+
+
+def semantic(embedding: list[float], limit: int) -> VectorQuery:
+    return VectorQuery(
+        embedding=embedding, text="q", search_type=SearchType.SEMANTIC, filter=None, limit=limit
+    )
+
+
+@pytest.mark.parametrize("primary_key", ["text", "uuid"])
+async def test_finds_the_nearest_chunks_by_cosine(
+    store: PgVectorStore, vector_db_url: str, primary_key: str
+) -> None:
+    statements = create_table_sql("kb_chunks", CUSTOM, 8)
+    statements[1] = statements[1].replace('"chunk_id" text', f'"chunk_id" {primary_key}')
+    run(vector_db_url, *statements)
+    ref = spec("kb_chunks", CUSTOM).index
+    ds, doc = new_data_source_id(), new_document_id()
+    same, near, opposite = (
+        replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=e)
+        for i, (text, e) in enumerate(
+            [("same", vector(1, 0)), ("near", vector(1, 1)), ("opposite", vector(-1, 0))]
+        )
+    )
+    await store.upsert(ref, [opposite, near, same])
+
+    found = await store.query(ref, semantic(vector(2, 0), 2))
+
+    assert [c.text for c in found] == ["same", "near"]
+    assert replace(found[0], score=1.0) == ScoredChunk(
+        id=same.id,
+        document_id=doc,
+        data_source_id=ds,
+        source_uri="s3://b/doc.txt",
+        text="same",
+        metadata={"x-amz-bedrock-kb-document-page-number": 2},
+        score=1.0,
+    )
+    assert [c.score for c in found] == pytest.approx([1.0, (1 + 2**-0.5) / 2])
+    [last] = (await store.query(ref, semantic(vector(2, 0), 3)))[2:]
+    assert last.text == "opposite"
+    assert last.score == pytest.approx(0.0)
+
+
+async def test_skips_chunks_without_a_direction(store: PgVectorStore, vector_db_url: str) -> None:
+    run(vector_db_url, *create_table_sql("zero", FieldMapping(), 8))
+    ref = spec("zero").index
+    ds, doc = new_data_source_id(), new_document_id()
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{1:032x}", doc, ds, "v1", "zero"), embedding=vector(0, 0)),
+            replace(chunk(f"{2:032x}", doc, ds, "v1", "one"), embedding=vector(1, 0)),
+        ],
+    )
+
+    assert [c.text for c in await store.query(ref, semantic(vector(1, 0), 5))] == ["one"]
+    assert await store.query(ref, semantic(vector(0, 0), 5)) == []
+
+
+async def test_returns_more_results_than_hnsw_scans_by_default(
+    store: PgVectorStore, vector_db_url: str
+) -> None:
+    run(vector_db_url, *create_table_sql("many", FieldMapping(), 8))
+    # So few rows would be scanned in full; make Postgres use the HNSW index,
+    # on the connections the store opens from now on.
+    name = vector_db_url.rsplit("/", 1)[1]
+    run(vector_db_url, f'ALTER DATABASE "{name}" SET enable_seqscan = off')
+    ref = spec("many").index
+    ds, doc = new_data_source_id(), new_document_id()
+    await store.upsert(
+        ref,
+        [replace(chunk(f"{i:032x}", doc, ds, "v1"), embedding=vector(1, i)) for i in range(60)],
+    )
+
+    assert len(await store.query(ref, semantic(vector(1, 0), 50))) == 50
+
+
+async def test_hybrid_search_and_filters_are_not_there_yet(store: PgVectorStore) -> None:
+    query = semantic(vector(1, 0), 1)
+    with pytest.raises(UnsupportedError, match="hybrid"):
+        await store.query(spec().index, replace(query, search_type=SearchType.HYBRID))
+    with pytest.raises(UnsupportedError, match="filters"):
+        await store.query(
+            spec().index,
+            replace(query, filter=Equals.model_validate({"equals": {"key": "k", "value": 1}})),
+        )
     assert store.capabilities.hybrid_search
+
+
+async def test_query_failures_are_storage_errors(store: PgVectorStore) -> None:
+    with pytest.raises(StorageError):
+        await store.query(spec("missing").index, semantic(vector(1, 0), 1))
 
 
 async def test_document_versions_come_in_pages_of_whole_documents(

@@ -110,7 +110,8 @@ def test_option_before_the_command_is_kept(
     assert "okb.example.toml: ok" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("level", ["trace", "okb=debug"])
+# Not "trace": uvicorn registers that level when a server is configured in this process.
+@pytest.mark.parametrize("level", ["loud", "okb=debug"])
 def test_unknown_log_level_falls_back_to_info(
     repo_root: Path,
     monkeypatch: pytest.MonkeyPatch,

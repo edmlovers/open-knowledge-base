@@ -904,6 +904,91 @@
           }
         }
       }
+    },
+    "/knowledgebases/{knowledgeBaseId}/retrieve": {
+      "post": {
+        "tags": [
+          "data-plane"
+        ],
+        "summary": "Retrieve",
+        "description": "Bedrock Agent Runtime's `Retrieve`: the chunks most relevant to a query. Errors carry their code in the `x-amzn-ErrorType` header.",
+        "operationId": "retrieve",
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The knowledge base id",
+              "title": "Knowledgebaseid"
+            },
+            "description": "The knowledge base id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetrieveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrieveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`ValidationException`: the request is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`ResourceNotFoundException`: no such knowledge base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "424": {
+            "description": "`DependencyFailedException`: the embedding model failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`InternalServerException`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -928,6 +1013,13 @@
             "NONE": "#/components/schemas/NoChunkingConfiguration"
           }
         }
+      },
+      "ContentType": {
+        "type": "string",
+        "enum": [
+          "TEXT"
+        ],
+        "title": "ContentType"
       },
       "CreateKnowledgeBaseConfiguration": {
         "properties": {
@@ -1551,6 +1643,7 @@
         ],
         "title": "IngestionJobStatus"
       },
+      "JsonValue": {},
       "KnowledgeBase": {
         "properties": {
           "knowledgeBaseId": {
@@ -1647,6 +1740,26 @@
         "pattern": "^([0-9a-zA-Z][_-]?){1,100}$",
         "description": "Letters and digits, each optionally followed by a single `-` or `_`; up to 100 letters and digits. Unique within the instance."
       },
+      "KnowledgeBaseQuery": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "pattern": "\\S",
+            "title": "Text"
+          },
+          "type": {
+            "$ref": "#/components/schemas/QueryType",
+            "default": "TEXT"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "KnowledgeBaseQuery"
+      },
       "KnowledgeBaseStatus": {
         "type": "string",
         "enum": [
@@ -1656,6 +1769,13 @@
           "FAILED"
         ],
         "title": "KnowledgeBaseStatus"
+      },
+      "LocationType": {
+        "type": "string",
+        "enum": [
+          "S3"
+        ],
+        "title": "LocationType"
       },
       "NoChunkingConfiguration": {
         "properties": {
@@ -1689,6 +1809,13 @@
           "NATIVE"
         ],
         "title": "ParsingStrategy"
+      },
+      "QueryType": {
+        "type": "string",
+        "enum": [
+          "TEXT"
+        ],
+        "title": "QueryType"
       },
       "RerankModel": {
         "properties": {
@@ -1725,6 +1852,115 @@
           "items"
         ],
         "title": "RerankModelList"
+      },
+      "RetrievalConfiguration": {
+        "properties": {
+          "vectorSearchConfiguration": {
+            "$ref": "#/components/schemas/VectorSearchConfiguration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RetrievalConfiguration"
+      },
+      "RetrievalResult": {
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/RetrievalResultContent"
+          },
+          "location": {
+            "$ref": "#/components/schemas/RetrievalResultLocation"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Metadata"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content",
+          "location",
+          "metadata",
+          "score"
+        ],
+        "title": "RetrievalResult"
+      },
+      "RetrievalResultContent": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ContentType",
+            "default": "TEXT"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "RetrievalResultContent"
+      },
+      "RetrievalResultLocation": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/LocationType",
+            "default": "S3"
+          },
+          "s3Location": {
+            "$ref": "#/components/schemas/S3Location"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "s3Location"
+        ],
+        "title": "RetrievalResultLocation"
+      },
+      "RetrieveRequest": {
+        "properties": {
+          "retrievalQuery": {
+            "$ref": "#/components/schemas/KnowledgeBaseQuery"
+          },
+          "retrievalConfiguration": {
+            "$ref": "#/components/schemas/RetrievalConfiguration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "retrievalQuery"
+        ],
+        "title": "RetrieveRequest",
+        "description": "The body of Bedrock's `Retrieve`. Fields okb does not support yet are\nrejected rather than ignored."
+      },
+      "RetrieveResponse": {
+        "properties": {
+          "retrievalResults": {
+            "items": {
+              "$ref": "#/components/schemas/RetrievalResult"
+            },
+            "type": "array",
+            "title": "Retrievalresults"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "retrievalResults"
+        ],
+        "title": "RetrieveResponse"
       },
       "S3Configuration": {
         "properties": {
@@ -1790,6 +2026,20 @@
           "items"
         ],
         "title": "S3ConnectionList"
+      },
+      "S3Location": {
+        "properties": {
+          "uri": {
+            "type": "string",
+            "title": "Uri"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uri"
+        ],
+        "title": "S3Location"
       },
       "S3Prefix": {
         "type": "string",
@@ -1865,6 +2115,20 @@
         ],
         "title": "VectorKnowledgeBaseConfiguration",
         "description": "Fixed at creation."
+      },
+      "VectorSearchConfiguration": {
+        "properties": {
+          "numberOfResults": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Numberofresults",
+            "default": 5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VectorSearchConfiguration"
       },
       "VectorStore": {
         "properties": {
@@ -1945,6 +2209,10 @@
     {
       "name": "documents",
       "description": "What syncs found in a data source, and how indexing went"
+    },
+    {
+      "name": "data-plane",
+      "description": "Bedrock Agent Runtime APIs, for the official AWS SDK"
     },
     {
       "name": "catalog",

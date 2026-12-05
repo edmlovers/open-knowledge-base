@@ -251,6 +251,8 @@ class StubEmbedder:
     headers: dict[str, str] = field(default_factory=dict)
     delay: float = 0
     """Seconds each request takes."""
+    vectors: Callable[[str], list[float]] | None = None
+    """Makes each input's vector; by default every vector is `[0.5, ...]`."""
     requests: list[dict[str, Any]] = field(default_factory=list)
     in_flight: int = 0
     most_in_flight: int = 0
@@ -276,9 +278,10 @@ def stub_embedder() -> Iterator[StubEmbedder]:
             with stub.lock:
                 stub.in_flight -= 1
             if stub.status == 200:
+                vector = stub.vectors or (lambda _text: [0.5] * stub.dimensions)
                 data = [
-                    {"index": i, "embedding": [0.5] * stub.dimensions}
-                    for i, _ in enumerate(request["input"])
+                    {"index": i, "embedding": vector(text)}
+                    for i, text in enumerate(request["input"])
                 ]
                 body = stub.body or json.dumps({"data": list(reversed(data))})
             else:

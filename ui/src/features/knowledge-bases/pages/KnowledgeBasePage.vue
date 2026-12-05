@@ -76,6 +76,15 @@ const storeName = computed(() => {
     </NH2>
 
     <NCard title="Knowledge base overview" class="section">
+      <template #header-extra>
+        <RouterLink
+          :to="{ name: 'playground', query: { knowledgeBaseId: kb.knowledgeBaseId } }"
+          custom
+          v-slot="{ navigate }"
+        >
+          <NButton @click="navigate">Test in playground</NButton>
+        </RouterLink>
+      </template>
       <NDescriptions label-placement="top" :column="2">
         <NDescriptionsItem label="Knowledge base name">{{ kb.name }}</NDescriptionsItem>
         <NDescriptionsItem label="Knowledge base ID">
