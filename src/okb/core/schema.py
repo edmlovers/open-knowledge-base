@@ -1,7 +1,10 @@
 """Base classes for types serialized as JSON in the API (camelCase on the wire)."""
 
-from pydantic import BaseModel, ConfigDict
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, StrictFloat
 from pydantic.alias_generators import to_camel
+from pydantic.types import AllowInfNan
 
 
 class ApiModel(BaseModel):
@@ -29,3 +32,8 @@ class ApiOutput(ApiModel):
     """
 
     model_config = ConfigDict(validate_by_name=True)
+
+
+type FiniteFloat = Annotated[StrictFloat, AllowInfNan(allow_inf_nan=False)]
+"""A JSON float. Python's JSON parser accepts `NaN` and `Infinity`, which JSON
+(and Postgres' `jsonb`) do not have."""

@@ -7,7 +7,11 @@ finds credentials (profiles, instance roles, ...).
 
 A sync lists the data source's prefix page by page and uses the ETag as the
 document version, with the ETag of the document's `<key>.metadata.json`
-file if it has one; metadata files are never documents.
+file if it has one; metadata files are never documents. Pairing them relies
+on S3 listing keys in order, which general purpose buckets and S3-compatible
+services do; directory buckets (S3 Express One Zone) do not, and there a
+document whose metadata file is listed on another page is indexed again at
+every sync.
 """
 
 import asyncio

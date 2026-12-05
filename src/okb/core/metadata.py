@@ -18,7 +18,6 @@ from typing import Annotated, Any
 from pydantic import (
     Field,
     StrictBool,
-    StrictFloat,
     StrictInt,
     StrictStr,
     ValidationError,
@@ -28,7 +27,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from okb.core.errors import ParseError
-from okb.core.schema import ApiModel
+from okb.core.schema import ApiModel, FiniteFloat
 
 METADATA_SUFFIX = ".metadata.json"
 
@@ -49,7 +48,7 @@ def _attribute_value(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 
 
 type AttributeValue = Annotated[
-    StrictStr | StrictBool | StrictInt | StrictFloat | list[StrictStr],
+    StrictStr | StrictBool | StrictInt | FiniteFloat | list[StrictStr],
     WrapValidator(_attribute_value),
 ]
 """What Bedrock takes: a string, number, boolean or list of strings."""

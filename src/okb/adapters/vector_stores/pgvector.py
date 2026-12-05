@@ -347,6 +347,11 @@ class PgVectorStore:
             f" FROM {_quote_table(index.index_name)}{where}"
             " ORDER BY distance LIMIT %(limit)s"
         )
+        if query.filter is not None:
+            # An IVFFlat iterative scan may return rows slightly out of order.
+            statement = (
+                f"WITH found AS MATERIALIZED ({statement}) SELECT * FROM found ORDER BY distance"  # noqa: S608 (checked names)
+            )
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 # An HNSW scan returns at most `ef_search` rows (40 by default).
@@ -407,12 +412,16 @@ class PgVectorStore:
 
 
 async def _scan_until_enough(conn: psycopg.AsyncConnection) -> None:
-    """Makes a filtered HNSW scan go on until it finds enough matching rows,
-    rather than filter only the `ef_search` nearest. Needs pgvector 0.8; with
-    an older one, filtered searches may return fewer results."""
+    """Makes a filtered index scan go on until it finds enough matching rows,
+    rather than filter only the rows it would scan without a filter: the
+    `ef_search` nearest (HNSW) or the probed lists (IVFFlat). Needs pgvector
+    0.8; with an older one, filtered searches may return fewer results."""
     try:
         async with conn.transaction():  # a savepoint: a failure leaves the query's open
-            await conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+            await conn.execute(
+                "SELECT set_config('hnsw.iterative_scan', 'strict_order', true),"
+                " set_config('ivfflat.iterative_scan', 'relaxed_order', true)"
+            )
     except psycopg.Error as e:
         log.warning("filtered searches may return fewer results (pgvector < 0.8?): %s", e)
 

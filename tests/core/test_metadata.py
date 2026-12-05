@@ -36,3 +36,9 @@ def test_the_metadata_file_counts_in_the_version() -> None:
     assert document_version("abc", None) == "abc"
     assert document_version("abc", "def") == "abc+def"
     assert metadata_uri("s3://b/a.txt") == "s3://b/a.txt.metadata.json"
+
+
+@pytest.mark.parametrize("value", [b"NaN", b"Infinity", b"-Infinity"])
+def test_numbers_are_finite(value: bytes) -> None:
+    with pytest.raises(ParseError, match=r"metadataAttributes\.k: must be"):
+        parse_metadata_file(b'{"metadataAttributes": {"k": ' + value + b"}}")

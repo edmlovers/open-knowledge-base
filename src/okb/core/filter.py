@@ -25,7 +25,6 @@ from pydantic import (
     Discriminator,
     Field,
     StrictBool,
-    StrictFloat,
     StrictInt,
     StrictStr,
     Tag,
@@ -36,7 +35,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from okb.core.schema import ApiModel
+from okb.core.schema import ApiModel, FiniteFloat
 
 
 class FilterOp(StrEnum):
@@ -75,9 +74,9 @@ def _one_error(expected: str) -> WrapValidator:
     return WrapValidator(validate)
 
 
-type FilterNumber = Annotated[StrictInt | StrictFloat, _one_error("a number")]
+type FilterNumber = Annotated[StrictInt | FiniteFloat, _one_error("a number")]
 type FilterScalar = Annotated[
-    StrictStr | StrictBool | StrictInt | StrictFloat, _one_error("a string, number or boolean")
+    StrictStr | StrictBool | StrictInt | FiniteFloat, _one_error("a string, number or boolean")
 ]
 """A metadata value that is not a list. Strict: `true` is never 1, `"1"` never 1."""
 

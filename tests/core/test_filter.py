@@ -32,6 +32,9 @@ def test_rejects_python_field_names() -> None:
     [
         ({"greaterThan": {"key": "year", "value": "2023"}}, "greaterThan.value: must be a number"),
         ({"lessThan": {"key": "year", "value": True}}, "lessThan.value: must be a number"),
+        ({"lessThan": {"key": "year", "value": float("nan")}}, "lessThan.value: must be a number"),
+        ({"equals": {"key": "k", "value": float("inf")}}, "must be a string, number or boolean"),
+        ({"in": {"key": "k", "value": [1, float("-inf")]}}, "in.value: must be a non-empty list"),
         ({"equals": {"key": "k", "value": [1]}}, "must be a string, number or boolean"),
         ({"equals": {"key": "k", "value": None}}, "must be a string, number or boolean"),
         ({"in": {"key": "k", "value": "a"}}, "in.value: must be a non-empty list"),

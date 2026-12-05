@@ -456,10 +456,15 @@ async def test_filter_keys_and_values_are_parameters(
         assert await store.query(filtered, query) == []
 
 
+@pytest.mark.parametrize("method", ["hnsw", "ivfflat"])
 async def test_a_filtered_search_returns_enough_results(
-    store: PgVectorStore, vector_db_url: str
+    store: PgVectorStore, vector_db_url: str, method: str
 ) -> None:
-    run(vector_db_url, *create_table_sql("sparse", FieldMapping(), 8))
+    statements = create_table_sql("sparse", FieldMapping(), 8)
+    if method == "ivfflat":
+        # Built once the rows are in, so that its lists fit them.
+        statements = [s for s in statements if "hnsw" not in s]
+    run(vector_db_url, *statements)
     name = vector_db_url.rsplit("/", 1)[1]
     run(vector_db_url, f'ALTER DATABASE "{name}" SET enable_seqscan = off')
     ref = spec("sparse").index
@@ -478,11 +483,20 @@ async def test_a_filtered_search_returns_enough_results(
         ],
     )
 
+    if method == "ivfflat":
+        run(
+            vector_db_url,
+            'CREATE INDEX ON "sparse" USING ivfflat (embedding vector_cosine_ops)'
+            " WITH (lists = 10)",
+        )
+
     query = replace(
         semantic(vector(1, 0), 10),
         filter=retrieval_filter_adapter.validate_python(eq("keep", True)),
     )
-    assert len(await store.query(ref, query)) == 10
+    found = await store.query(ref, query)
+    assert len(found) == 10
+    assert [c.score for c in found] == sorted((c.score for c in found), reverse=True)
 
 
 async def test_query_failures_are_storage_errors(store: PgVectorStore) -> None:
