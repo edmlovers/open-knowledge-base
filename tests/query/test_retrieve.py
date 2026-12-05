@@ -70,9 +70,11 @@ class Embedder:
 
 
 class Store:
-    def __init__(self, filter_ops: frozenset[FilterOp] = frozenset(FilterOp)) -> None:
+    def __init__(
+        self, filter_ops: frozenset[FilterOp] = frozenset(FilterOp), *, hybrid: bool = True
+    ) -> None:
         self.queries: list[tuple[IndexRef, VectorQuery]] = []
-        self.capabilities = VectorStoreCapabilities(hybrid_search=False, filter_ops=filter_ops)
+        self.capabilities = VectorStoreCapabilities(hybrid_search=hybrid, filter_ops=filter_ops)
 
     async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:
         self.queries.append((index, query))
@@ -135,6 +137,46 @@ async def test_asks_for_five_results_by_default() -> None:
     store = Store()
     await service(Repository(KB), Embedder([1.0, 0.0]), store).retrieve(KB.id, request())
     assert store.queries[0][1].limit == 5
+
+
+@pytest.mark.parametrize(
+    ("default", "override", "expected"),
+    [
+        (SearchType.SEMANTIC, None, SearchType.SEMANTIC),
+        (SearchType.HYBRID, None, SearchType.HYBRID),
+        (SearchType.SEMANTIC, "HYBRID", SearchType.HYBRID),
+        (SearchType.HYBRID, "SEMANTIC", SearchType.SEMANTIC),
+    ],
+)
+async def test_searches_as_the_request_says_or_as_the_knowledge_base_defaults(
+    default: SearchType, override: str | None, expected: SearchType
+) -> None:
+    kb = KB.model_copy(update={"default_search_type": default})
+    store = Store()
+    configuration = {} if override is None else {"overrideSearchType": override}
+    await service(Repository(kb), Embedder([1.0, 0.0]), store).retrieve(
+        kb.id, request(**configuration)
+    )
+    assert store.queries[0][1].search_type is expected
+
+
+@pytest.mark.parametrize(
+    "kb", [KB.model_copy(update={"default_search_type": SearchType.HYBRID}), KB]
+)
+async def test_hybrid_search_on_a_store_without_it_is_invalid(kb: KnowledgeBase) -> None:
+    store, embedder = Store(hybrid=False), Embedder([1.0, 0.0])
+    configuration = (
+        {} if kb.default_search_type is SearchType.HYBRID else {"overrideSearchType": "HYBRID"}
+    )
+    with pytest.raises(InvalidInputError, match="does not support hybrid search"):
+        await service(Repository(kb), embedder, store).retrieve(kb.id, request(**configuration))
+    assert embedder.calls == []
+    assert store.queries == []
+
+
+def test_an_unknown_search_type_is_invalid() -> None:
+    with pytest.raises(ValueError, match="overrideSearchType"):
+        request(overrideSearchType="KEYWORD")
 
 
 @pytest.mark.parametrize("number", [0, 101])

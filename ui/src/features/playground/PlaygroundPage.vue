@@ -12,19 +12,24 @@ import {
   NH2,
   NInput,
   NInputNumber,
+  NRadioButton,
+  NRadioGroup,
   NSelect,
   NSpace,
   NTag,
   NText,
 } from 'naive-ui'
+import { useVectorStores } from '@/features/catalog/api'
 import { useKnowledgeBases } from '@/features/knowledge-bases/api'
-import { type RetrievalFilter, type RetrievalResult, useRetrieve } from './api'
+import { searchTypeLabel } from '@/features/knowledge-bases/labels'
+import { type RetrievalFilter, type RetrievalResult, type SearchType, useRetrieve } from './api'
 
 const SYSTEM_KEY_PREFIX = 'x-amz-bedrock-kb-'
 
 const route = useRoute()
 const router = useRouter()
 const knowledgeBases = useKnowledgeBases()
+const vectorStores = useVectorStores()
 const retrieve = useRetrieve()
 
 // The knowledge base is kept in the URL, so a link opens the playground on it.
@@ -38,6 +43,26 @@ watch(knowledgeBaseId, (id) => {
 const text = ref('')
 const numberOfResults = ref<number | null>(5)
 const filterText = ref('')
+// 'DEFAULT' leaves `overrideSearchType` out of the request.
+const searchType = ref<SearchType | 'DEFAULT'>('DEFAULT')
+
+const knowledgeBase = computed(() =>
+  knowledgeBases.data.value?.find((kb) => kb.knowledgeBaseId === knowledgeBaseId.value),
+)
+// Unknown until the catalog loads: then the server is left to say.
+const hybridSupported = computed(() => {
+  const storeId = knowledgeBase.value?.storageConfiguration.vectorStoreId
+  const store = vectorStores.data.value?.find((s) => s.id === storeId)
+  return store?.capabilities.hybridSearch ?? true
+})
+watch(hybridSupported, (supported) => {
+  if (!supported && searchType.value === 'HYBRID') searchType.value = 'DEFAULT'
+})
+const defaultLabel = computed(() =>
+  knowledgeBase.value
+    ? `Default (${searchTypeLabel[knowledgeBase.value.defaultSearchType]})`
+    : 'Default',
+)
 
 const FILTER_EXAMPLE = '{ "equals": { "key": "team", "value": "search" } }'
 
@@ -76,6 +101,7 @@ function run() {
     text: text.value,
     numberOfResults: numberOfResults.value,
     filter: filter.value.value,
+    searchType: searchType.value === 'DEFAULT' ? undefined : searchType.value,
   })
 }
 
@@ -120,6 +146,13 @@ function system(result: RetrievalResult, name: string): string {
       </NFormItem>
       <NFormItem label="Number of results">
         <NInputNumber v-model:value="numberOfResults" :min="1" :max="100" :precision="0" />
+      </NFormItem>
+      <NFormItem label="Search type">
+        <NRadioGroup v-model:value="searchType">
+          <NRadioButton value="DEFAULT">{{ defaultLabel }}</NRadioButton>
+          <NRadioButton value="SEMANTIC">Semantic</NRadioButton>
+          <NRadioButton value="HYBRID" :disabled="!hybridSupported">Hybrid</NRadioButton>
+        </NRadioGroup>
       </NFormItem>
       <NFormItem
         label="Metadata filter (optional)"

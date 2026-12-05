@@ -14,6 +14,8 @@ import logging
 import math
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import replace
+from typing import Any
 
 import psycopg
 from psycopg import sql
@@ -22,6 +24,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
 from okb.core.filter import AndAll, FilterOp, OrAll, RetrievalFilter, leaf
+from okb.core.fusion import DEFAULT_K, reciprocal_rank_fusion
 from okb.core.ids import ChunkId, DataSourceId, DocumentId
 from okb.core.model import FieldMapping, SearchType
 from okb.core.vector import (
@@ -64,6 +67,34 @@ built with this operator class or searches cannot use it."""
 
 DEFAULT_EF_SEARCH = 40
 """pgvector's default `hnsw.ef_search`: queries asking for more raise it."""
+
+MIN_HYBRID_CANDIDATES = 50
+"""Each side of a hybrid search ranks at least this many chunks before fusion,
+so a chunk fairly high in both lists is not lost below `numberOfResults` in
+either."""
+
+RRF_K = DEFAULT_K
+
+DEFAULT_TEXT_SEARCH_CONFIG = "simple"
+"""The text search config of `create_table_sql`'s `text_search`, and the one
+used when a table's config cannot be read from its generation expression."""
+
+_TEXT_SEARCH_CONFIG = re.compile(r"to_tsvector\('([a-z_][a-z0-9_.]*)'::regconfig")
+
+KEYWORD_QUERY_SQL = (
+    "SELECT coalesce(string_agg("
+    # Quote each lexeme ('' and \\ escaped), so no word is read as an operator.
+    r"'''' || replace(replace(l, '\', '\\'), '''', '''''') || '''', ' | '), '')"
+    " FROM (SELECT DISTINCT l"
+    "  FROM unnest(tsvector_to_array(to_tsvector('simple', %(text)s))) AS w,"
+    "   unnest(tsvector_to_array(to_tsvector(%(config)s::regconfig, w))) AS l"
+    "  WHERE ts_lexize('english_stem', w) IS DISTINCT FROM '{}') AS words"
+)
+"""The query text as a `tsquery` matching any of its words, parsed with the
+table's config. English stopwords (which `english_stem` lexizes to nothing)
+are left out, before stemming: they match most chunks, which makes ranking
+slow and noisy. On tables of another language, words spelled like English
+stopwords are left out too. `''` if no word is left."""
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
@@ -109,6 +140,8 @@ class PgVectorStore:
         self._pool = pool
         self._store_id = store_id
         """The store's catalog id, for the commands error messages suggest."""
+        self._text_search_configs: dict[str, str] = {}
+        """Each table's `text_search` config, by table name, read once."""
 
     @classmethod
     def lazy(cls, url: str, *, store_id: str | None = None, timeout: float = 10.0) -> PgVectorStore:
@@ -324,60 +357,82 @@ class PgVectorStore:
             raise _storage_error(e) from e
 
     async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:
-        """The chunks nearest to the query vector by cosine distance, best first.
+        """The chunks that best match the query, best first.
 
-        The score is `1 - distance / 2`, the cosine similarity mapped to [0, 1]
+        A semantic search ranks chunks by cosine distance to the query vector.
+        Its score is `1 - distance / 2`, the cosine similarity mapped to [0, 1]
         as OpenSearch's `cosinesimil` space (Bedrock's default store) scores it.
+
+        A hybrid search also ranks the chunks whose `text_search` matches any
+        word of the query text but English stopwords (by `ts_rank_cd`), parsing
+        it with `text_search`'s own config, with the same filter, and fuses
+        both lists with Reciprocal Rank Fusion. Its score is the RRF score
+        divided by the best possible one, so it is in [0, 1] as well: 1 for a
+        chunk first in both lists, or first in the vector list when no chunk
+        has a query word.
         """
-        if query.search_type is not SearchType.SEMANTIC:
-            raise _not_yet("hybrid search")
         f = index.field_mapping
         check_names(index.index_name, f)
-        where, params = "", {"vector": _vector(query.embedding), "limit": query.limit}
-        if query.filter is not None:
-            condition = FilterSql(_quote(f.metadata_field))
-            where = f" WHERE {condition.condition(query.filter)}"
-            params |= condition.params
-        statement = (
-            # A `uuid` key reads back as 8-4-4-4-12; okb's ids are the bare 32 digits.
-            f"SELECT replace({_quote(f.primary_key_field)}::text, '-', ''),"  # noqa: S608 (checked names)
-            " document_id, data_source_id,"
-            f" source_uri, {_quote(f.text_field)}, {_quote(f.metadata_field)},"
-            f" {_quote(f.vector_field)} <=> %(vector)s::vector AS distance"
-            f" FROM {_quote_table(index.index_name)}{where}"
-            " ORDER BY distance LIMIT %(limit)s"
-        )
-        if query.filter is not None:
-            # An IVFFlat iterative scan may return rows slightly out of order.
-            statement = (
-                f"WITH found AS MATERIALIZED ({statement}) SELECT * FROM found ORDER BY distance"  # noqa: S608 (checked names)
-            )
+        hybrid = query.search_type is SearchType.HYBRID
+        candidates = max(query.limit, MIN_HYBRID_CANDIDATES) if hybrid else query.limit
+        search = _Search(index, query.filter, candidates)
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 # An HNSW scan returns at most `ef_search` rows (40 by default).
                 await conn.execute(
                     "SELECT set_config('hnsw.ef_search', %s, true)",
-                    (str(max(DEFAULT_EF_SEARCH, query.limit)),),
+                    (str(max(DEFAULT_EF_SEARCH, candidates)),),
                 )
                 if query.filter is not None:
                     await _scan_until_enough(conn)
-                rows = await (await conn.execute(sql.SQL(statement), params)).fetchall()
+                nearest = await search.rows(conn, search.nearest(query.embedding))
+                if not hybrid:
+                    return [
+                        _scored(row, 1.0 - distance / 2.0)
+                        for *row, distance in nearest[: query.limit]
+                        # A zero vector has no direction: its distance is NaN (sorted last).
+                        if not math.isnan(distance)
+                    ]
+                matching = await self._keyword_rows(conn, index.index_name, search, query.text)
         except psycopg.Error as e:
             raise _storage_error(e) from e
-        return [
-            ScoredChunk(
-                id=ChunkId(chunk_id),
-                document_id=DocumentId(doc_id),
-                data_source_id=DataSourceId(ds_id),
-                source_uri=uri,
-                text=text,
-                metadata=metadata,
-                score=1.0 - distance / 2.0,
-            )
-            for chunk_id, doc_id, ds_id, uri, text, metadata, distance in rows
-            # A zero vector has no direction: its distance is NaN (sorted last).
-            if not math.isnan(distance)
-        ]
+        return _fuse(
+            [
+                [_scored(row, 0.0) for *row, distance in nearest if not math.isnan(distance)],
+                [_scored(row, 0.0) for *row, _rank in matching],
+            ],
+            query.limit,
+        )
+
+    async def _keyword_rows(
+        self, conn: psycopg.AsyncConnection, table: str, search: _Search, text: str
+    ) -> list[tuple[Any, ...]]:
+        config = await self._text_search_config(conn, table)
+        row = await (
+            await conn.execute(KEYWORD_QUERY_SQL, {"config": config, "text": text})
+        ).fetchone()
+        words = row[0] if row else ""
+        if not words:
+            return []
+        return await search.rows(conn, search.keyword(words))
+
+    async def _text_search_config(self, conn: psycopg.AsyncConnection, table: str) -> str:
+        """The config in `text_search`'s generation expression, so query words
+        are parsed (and stemmed) as the chunks' words were."""
+        config = self._text_search_configs.get(table)
+        if config is None:
+            row = await (
+                await conn.execute(
+                    "SELECT pg_get_expr(e.adbin, e.adrelid) FROM pg_attrdef e"
+                    " JOIN pg_attribute a ON a.attrelid = e.adrelid AND a.attnum = e.adnum"
+                    " WHERE e.adrelid = to_regclass(%s) AND a.attname = 'text_search'",
+                    (table,),
+                )
+            ).fetchone()
+            found = _TEXT_SEARCH_CONFIG.search(row[0]) if row else None
+            config = found.group(1) if found else DEFAULT_TEXT_SEARCH_CONFIG
+            self._text_search_configs[table] = config
+        return config
 
     async def document_versions(
         self,
@@ -409,6 +464,83 @@ class PgVectorStore:
             StoredDocumentVersion(document_id=DocumentId(doc_id), document_version=version)
             for doc_id, version in rows
         ]
+
+
+class _Search:
+    """The SQL of one side of a search: the chunks of a table, filtered, best
+    first, with the value they are ranked by as the last column."""
+
+    def __init__(self, index: IndexRef, f: RetrievalFilter | None, limit: int) -> None:
+        self._fields = index.field_mapping
+        self._table = _quote_table(index.index_name)
+        self._limit = limit
+        self._where = "true"
+        self._params: dict[str, object] = {}
+        if f is not None:
+            condition = FilterSql(_quote(self._fields.metadata_field))
+            self._where = condition.condition(f)
+            self._params = condition.params
+
+    def nearest(self, embedding: list[float]) -> tuple[str, dict[str, object]]:
+        """By cosine distance, nearest first."""
+        rank = f"{_quote(self._fields.vector_field)} <=> %(vector)s::vector"
+        statement = self._select(rank, self._where, "ASC")
+        # An IVFFlat iterative scan (filtered searches) may return rows
+        # slightly out of order.
+        statement = f"WITH found AS MATERIALIZED ({statement}) SELECT * FROM found ORDER BY rank"  # noqa: S608 (checked names)
+        return statement, {"vector": _vector(embedding)}
+
+    def keyword(self, words: str) -> tuple[str, dict[str, object]]:
+        """Chunks matching `words` (a `tsquery`), by `ts_rank_cd`, best first;
+        ties by primary key, so the same chunks make the cut every time."""
+        statement = self._select(
+            "ts_rank_cd(text_search, %(words)s::tsquery)",
+            f"text_search @@ %(words)s::tsquery AND {self._where}",
+            f"DESC, {_quote(self._fields.primary_key_field)}",
+        )
+        return statement, {"words": words}
+
+    def _select(self, rank: str, where: str, order: str) -> str:
+        f = self._fields
+        return (
+            # A `uuid` key reads back as 8-4-4-4-12; okb's ids are the bare 32 digits.
+            f"SELECT replace({_quote(f.primary_key_field)}::text, '-', ''),"  # noqa: S608 (checked names)
+            " document_id, data_source_id,"
+            f" source_uri, {_quote(f.text_field)}, {_quote(f.metadata_field)}, {rank} AS rank"
+            f" FROM {self._table} WHERE {where}"
+            f" ORDER BY rank {order} LIMIT %(limit)s"
+        )
+
+    async def rows(
+        self, conn: psycopg.AsyncConnection, search: tuple[str, dict[str, object]]
+    ) -> list[tuple[Any, ...]]:
+        statement, params = search
+        cursor = await conn.execute(
+            sql.SQL(statement), {**self._params, **params, "limit": self._limit}
+        )
+        return await cursor.fetchall()
+
+
+def _scored(row: list[Any], score: float) -> ScoredChunk:
+    chunk_id, doc_id, ds_id, uri, text, metadata = row
+    return ScoredChunk(
+        id=ChunkId(chunk_id),
+        document_id=DocumentId(doc_id),
+        data_source_id=DataSourceId(ds_id),
+        source_uri=uri,
+        text=text,
+        metadata=metadata,
+        score=score,
+    )
+
+
+def _fuse(lists: list[list[ScoredChunk]], limit: int) -> list[ScoredChunk]:
+    """The best `limit` chunks of the ranked lists by RRF, scored in [0, 1]:
+    1 for a chunk first in every list that found anything."""
+    chunks = {c.id: c for ranked in lists for c in ranked}
+    best = max(1, sum(1 for ranked in lists if ranked)) / (RRF_K + 1)
+    fused = reciprocal_rank_fusion(([c.id for c in ranked] for ranked in lists), k=RRF_K)
+    return [replace(chunks[chunk_id], score=score / best) for chunk_id, score in fused[:limit]]
 
 
 async def _scan_until_enough(conn: psycopg.AsyncConnection) -> None:
@@ -534,10 +666,6 @@ def _vector(values: list[float]) -> str:
 async def _exists(conn: psycopg.AsyncConnection, query: str, params: tuple[object, ...]) -> bool:
     row = await (await conn.execute(f"SELECT EXISTS ({query})", params)).fetchone()
     return bool(row and row[0])
-
-
-def _not_yet(what: str) -> UnsupportedError:
-    return UnsupportedError(f"{what} is not implemented by the pgvector store yet")
 
 
 def check_columns(

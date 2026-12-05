@@ -364,10 +364,123 @@ async def test_returns_more_results_than_hnsw_scans_by_default(
     assert len(await store.query(ref, semantic(vector(1, 0), 50))) == 50
 
 
-async def test_hybrid_search_is_not_there_yet(store: PgVectorStore) -> None:
-    query = semantic(vector(1, 0), 1)
-    with pytest.raises(UnsupportedError, match="hybrid"):
-        await store.query(spec().index, replace(query, search_type=SearchType.HYBRID))
+def hybrid(embedding: list[float], text: str, limit: int) -> VectorQuery:
+    return VectorQuery(
+        embedding=embedding, text=text, search_type=SearchType.HYBRID, filter=None, limit=limit
+    )
+
+
+@pytest.fixture
+async def keywords(store: PgVectorStore, vector_db_url: str) -> IndexRef:
+    """Chunks the query vector `vector(1, 0)` ranks in this order, the one with
+    the rare keyword `XR-7731` last."""
+    run(vector_db_url, *create_table_sql("keywords", FieldMapping(), 8))
+    ref = spec("keywords").index
+    ds, doc = new_data_source_id(), new_document_id()
+    texts = [f"general notes about topic {i}" for i in range(9)]
+    texts.append("error code XR-7731 means the disk is full")
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=vector(1, i))
+            for i, text in enumerate(texts)
+        ],
+    )
+    return ref
+
+
+async def test_hybrid_search_finds_an_exact_keyword_semantic_search_ranks_low(
+    store: PgVectorStore, keywords: IndexRef
+) -> None:
+    semantic_hits = await store.query(keywords, semantic(vector(1, 0), 3))
+    assert all("XR-7731" not in c.text for c in semantic_hits)
+
+    found = await store.query(keywords, hybrid(vector(1, 0), "what does xr-7731 mean", 3))
+
+    assert found[0].text == "error code XR-7731 means the disk is full"
+    assert len(found) == 3
+    assert [c.score for c in found] == sorted((c.score for c in found), reverse=True)
+    assert all(0 < c.score <= 1 for c in found)
+
+
+async def test_hybrid_scores_one_for_a_chunk_first_in_both_lists(
+    store: PgVectorStore, keywords: IndexRef
+) -> None:
+    [best, *_] = await store.query(keywords, hybrid(vector(1, 0), "topic 0", 2))
+    assert best.text == "general notes about topic 0"
+    assert best.score == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "text", ["", "?!", "the of and", "nothing matches", "a & b | !c 'd':* x\\y it's"]
+)
+async def test_hybrid_search_without_keyword_matches_is_semantic_order(
+    store: PgVectorStore, keywords: IndexRef, text: str
+) -> None:
+    found = await store.query(keywords, hybrid(vector(1, 0), text, 3))
+    assert [c.text for c in found] == [f"general notes about topic {i}" for i in range(3)]
+    # Scored as when only the vector list counts.
+    assert found[0].score == pytest.approx(1.0)
+
+
+async def test_hybrid_search_ignores_stopwords(store: PgVectorStore, vector_db_url: str) -> None:
+    run(vector_db_url, *create_table_sql("stopwords", FieldMapping(), 8))
+    ref = spec("stopwords").index
+    ds, doc = new_data_source_id(), new_document_id()
+    # The vectors rank the keyword chunk last; the prose repeats the
+    # question's common words.
+    texts = [f"what does it do? what does it {i} do? what does it mean?" for i in range(9)]
+    texts.append("error code XR-7731: disk full")
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=vector(1, i))
+            for i, text in enumerate(texts)
+        ],
+    )
+
+    [best] = await store.query(ref, hybrid(vector(1, 0), "what does xr-7731 do", 1))
+
+    assert best.text == "error code XR-7731: disk full"
+
+
+async def test_hybrid_search_parses_the_query_as_text_search_is_generated(
+    store: PgVectorStore, vector_db_url: str
+) -> None:
+    statements = create_table_sql("english", FieldMapping(), 8)
+    statements[1] = statements[1].replace("'simple'", "'english'")
+    run(vector_db_url, *statements)
+    ref = spec("english").index
+    ds, doc = new_data_source_id(), new_document_id()
+    texts = [f"notes {i}" for i in range(5)] + ["she was running fast", "recycle tin cans"]
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", text), embedding=vector(1, i))
+            for i, text in enumerate(texts)
+        ],
+    )
+
+    # Stemmed as the chunks were: "runs" and "running" are both "run".
+    [best] = await store.query(ref, hybrid(vector(1, 0), "who runs", 1))
+    assert best.text == "she was running fast"
+
+    # "cans" stems to "can", an English stopword; the chunks hold "can" too.
+    [best] = await store.query(ref, hybrid(vector(1, 0), "cans", 1))
+    assert best.text == "recycle tin cans"
+
+
+async def test_hybrid_search_applies_the_filter_to_both_sides(
+    store: PgVectorStore, filtered: IndexRef
+) -> None:
+    query = replace(
+        hybrid(vector(1, 0), "a b c d e", 10),
+        filter=retrieval_filter_adapter.validate_python(eq("team", "ingest")),
+    )
+    assert [c.text for c in await store.query(filtered, query)] == ["b"]
+
+
+def test_supports_hybrid_search_and_every_filter(store: PgVectorStore) -> None:
     assert store.capabilities.hybrid_search
     assert store.capabilities.filter_ops == frozenset(FilterOp)
 
