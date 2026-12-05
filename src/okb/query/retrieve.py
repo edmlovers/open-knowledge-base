@@ -16,7 +16,7 @@ from okb.core.embedding import EmbeddingProvider, InputType
 from okb.core.errors import ConfigError, InvalidInputError, NotFoundError, ProviderError
 from okb.core.filter import RetrievalFilter, filter_ops
 from okb.core.ids import KnowledgeBaseId
-from okb.core.model import KnowledgeBase
+from okb.core.model import KnowledgeBase, SearchType
 from okb.core.repository import KnowledgeBaseRepository
 from okb.core.schema import ApiModel, ApiOutput
 from okb.core.vector import (
@@ -58,6 +58,11 @@ class VectorSearchConfiguration(ApiModel):
     )
     filter: RetrievalFilter | None = None
     """Only chunks whose metadata matches."""
+    override_search_type: SearchType | None = Field(
+        default=None,
+        description="`SEMANTIC` or `HYBRID` (vector and keyword search fused with "
+        "Reciprocal Rank Fusion). Defaults to the knowledge base's default search type.",
+    )
 
 
 class RetrievalConfiguration(ApiModel):
@@ -164,6 +169,17 @@ class RetrieveService:
         if store is None:
             raise ConfigError(f"vector store {kb.storage.vector_store_id!r} is not configured")
 
+        # Checked before the embedding call, which costs money.
+        search = request.retrieval_configuration.vector_search_configuration
+        search_type = search.override_search_type or kb.default_search_type
+        if search_type is SearchType.HYBRID and not store.capabilities.hybrid_search:
+            raise InvalidInputError(
+                "the knowledge base's vector store does not support hybrid search; "
+                "use overrideSearchType SEMANTIC"
+            )
+        if search.filter is not None:
+            check_filter(search.filter, store.capabilities)
+
         text = request.retrieval_query.text
         [embedding] = await embedder.embed(InputType.QUERY, [text])
         if len(embedding) != kb.embedding.dimensions:
@@ -172,9 +188,6 @@ class RetrieveService:
                 f"dimensions, expected {kb.embedding.dimensions}",
                 retryable=False,
             )
-        search = request.retrieval_configuration.vector_search_configuration
-        if search.filter is not None:
-            check_filter(search.filter, store.capabilities)
         chunks = await store.query(
             IndexRef(
                 knowledge_base_id=kb.id,
@@ -184,7 +197,7 @@ class RetrieveService:
             VectorQuery(
                 embedding=embedding,
                 text=text,
-                search_type=kb.default_search_type,
+                search_type=search_type,
                 filter=search.filter,
                 limit=search.number_of_results,
             ),

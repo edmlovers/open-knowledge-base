@@ -170,7 +170,7 @@ An embedding model entry used by a knowledge base is **immutable**. Changing its
 
 | API | Status |
 |---|---|
-| `Retrieve` | Semantic search with metadata filters; hybrid search and reranking planned for v1 |
+| `Retrieve` | Semantic and hybrid search (`overrideSearchType`) with metadata filters; reranking planned for v1 |
 | `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
 | `StartIngestionJob` / `StopIngestionJob` / `GetIngestionJob` / `ListIngestionJobs` equivalents | In the control-plane API |
 | `RetrieveAndGenerate` (+ streaming) | Later |

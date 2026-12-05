@@ -3,12 +3,15 @@ import { api, errorMessage, type Schemas } from '@/shared/api/client'
 
 export type RetrievalResult = Schemas['RetrievalResult']
 export type RetrievalFilter = Schemas['RetrievalFilter']
+export type SearchType = Schemas['SearchType']
 
 export interface RetrieveInput {
   knowledgeBaseId: string
   text: string
   numberOfResults: number
   filter?: RetrievalFilter
+  // Unset: the knowledge base's default search type.
+  searchType?: SearchType
 }
 
 // Bedrock's `Retrieve`, the same call the AWS SDK makes.
@@ -23,6 +26,7 @@ export function useRetrieve() {
             vectorSearchConfiguration: {
               numberOfResults: input.numberOfResults,
               filter: input.filter,
+              overrideSearchType: input.searchType,
             },
           },
         },

@@ -1,4 +1,4 @@
-from okb.query.fusion import reciprocal_rank_fusion
+from okb.core.fusion import reciprocal_rank_fusion
 
 
 def test_items_in_both_lists_rank_first() -> None:
