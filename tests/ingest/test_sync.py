@@ -237,6 +237,67 @@ def test_a_modified_document_loses_its_old_chunks_even_if_it_fails(
     assert chunks(env) == {}  # searches no longer return the old text
 
 
+def chunk_metadata(env: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """The metadata of the chunks in the store, by key."""
+    with psycopg.connect(env["VECTOR_DATABASE_URL"]) as conn:
+        rows = conn.execute("SELECT source_uri, metadata FROM docs ORDER BY text").fetchall()
+    found: dict[str, list[dict[str, Any]]] = {}
+    for uri, metadata in rows:
+        found.setdefault(uri.rsplit("/", 1)[1], []).append(metadata)
+    return found
+
+
+def test_a_metadata_file_gives_every_chunk_its_attributes(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    remove: Callable[..., None],
+    env: dict[str, str],
+) -> None:
+    put(
+        {
+            "docs/guide.md": GUIDE,
+            "docs/guide.md.metadata.json": '{"metadataAttributes": {"team": "search"}}',
+            "docs/note.txt": "A short note.",
+        }
+    )
+    job = sync(client, data_source)
+    assert counts(job) == {"scanned": 2, "new": 2, "modified": 0, "deleted": 0, "failed": 0}
+    guide = chunk_metadata(env)["guide.md"]
+    assert len(guide) > 1
+    assert all(m == {"team": "search"} for m in guide)
+    assert chunk_metadata(env)["note.txt"] == [{}]
+
+    # Only the metadata file changed: the document is indexed again.
+    put({"docs/guide.md.metadata.json": '{"metadataAttributes": {"team": "ingest", "year": 2}}'})
+    assert counts(sync(client, data_source))["modified"] == 1
+    assert {str(m) for m in chunk_metadata(env)["guide.md"]} == {"{'team': 'ingest', 'year': 2}"}
+
+    # Added to another document; removed from this one.
+    put({"docs/note.txt.metadata.json": '{"metadataAttributes": {"tags": ["a"]}}'})
+    remove("docs/guide.md.metadata.json")
+    assert counts(sync(client, data_source))["modified"] == 2
+    assert chunk_metadata(env)["note.txt"] == [{"tags": ["a"]}]
+    assert all(m == {} for m in chunk_metadata(env)["guide.md"])
+
+
+def test_a_document_with_an_invalid_metadata_file_fails(
+    client: TestClient,
+    data_source: str,
+    put: Callable[[dict[str, str | bytes]], None],
+    env: dict[str, str],
+    bucket: str,
+) -> None:
+    put({"docs/note.txt": "A note.", "docs/note.txt.metadata.json": '{"metadataAttributes": 1}'})
+    job = sync(client, data_source)
+    assert counts(job)["failed"] == 1
+    [(status, why)] = documents(client, data_source).values()
+    assert status == "FAILED"
+    assert why is not None
+    assert why.startswith(f"s3://{bucket}/docs/note.txt.metadata.json: the metadata file is not")
+    assert chunks(env) == {}
+
+
 def counts(job: dict[str, Any]) -> dict[str, int]:
     s = job["statistics"]
     return {

@@ -993,6 +993,19 @@
   },
   "components": {
     "schemas": {
+      "AndAll": {
+        "properties": {
+          "andAll": {
+            "$ref": "#/components/schemas/FilterList"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "andAll"
+        ],
+        "title": "AndAll"
+      },
       "BucketName": {
         "type": "string",
         "description": "3 to 63 lowercase letters, digits, `.` and `-`, as S3 requires."
@@ -1427,6 +1440,19 @@
         ],
         "title": "EmbeddingModelList"
       },
+      "Equals": {
+        "properties": {
+          "equals": {
+            "$ref": "#/components/schemas/ScalarAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "equals"
+        ],
+        "title": "Equals"
+      },
       "ErrorBody": {
         "properties": {
           "message": {
@@ -1475,6 +1501,48 @@
         "title": "FieldMapping",
         "description": "The table's columns for okb's fields, as in Bedrock's RDS field mapping."
       },
+      "FilterKey": {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+      },
+      "FilterList": {
+        "items": {
+          "$ref": "#/components/schemas/RetrievalFilter"
+        },
+        "type": "array",
+        "maxItems": 5,
+        "minItems": 2
+      },
+      "FilterNumber": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "$ref": "#/components/schemas/FiniteFloat"
+          }
+        ]
+      },
+      "FilterScalar": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "$ref": "#/components/schemas/FiniteFloat"
+          }
+        ]
+      },
+      "FiniteFloat": {
+        "type": "number"
+      },
       "FixedSizeChunking": {
         "properties": {
           "maxTokens": {
@@ -1513,6 +1581,45 @@
         "additionalProperties": false,
         "type": "object",
         "title": "FixedSizeChunkingConfiguration"
+      },
+      "GreaterThan": {
+        "properties": {
+          "greaterThan": {
+            "$ref": "#/components/schemas/NumberAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "greaterThan"
+        ],
+        "title": "GreaterThan"
+      },
+      "GreaterThanOrEquals": {
+        "properties": {
+          "greaterThanOrEquals": {
+            "$ref": "#/components/schemas/NumberAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "greaterThanOrEquals"
+        ],
+        "title": "GreaterThanOrEquals"
+      },
+      "In": {
+        "properties": {
+          "in": {
+            "$ref": "#/components/schemas/ListAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "in"
+        ],
+        "title": "In"
       },
       "IngestionJob": {
         "properties": {
@@ -1770,6 +1877,68 @@
         ],
         "title": "KnowledgeBaseStatus"
       },
+      "LessThan": {
+        "properties": {
+          "lessThan": {
+            "$ref": "#/components/schemas/NumberAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lessThan"
+        ],
+        "title": "LessThan"
+      },
+      "LessThanOrEquals": {
+        "properties": {
+          "lessThanOrEquals": {
+            "$ref": "#/components/schemas/NumberAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lessThanOrEquals"
+        ],
+        "title": "LessThanOrEquals"
+      },
+      "ListAttribute": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/FilterKey"
+          },
+          "value": {
+            "items": {
+              "$ref": "#/components/schemas/FilterScalar"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "ListAttribute"
+      },
+      "ListContains": {
+        "properties": {
+          "listContains": {
+            "$ref": "#/components/schemas/ScalarAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "listContains"
+        ],
+        "title": "ListContains",
+        "description": "A list attribute with a member equal to the value."
+      },
       "LocationType": {
         "type": "string",
         "enum": [
@@ -1790,6 +1959,62 @@
         "type": "object",
         "title": "NoChunkingConfiguration",
         "description": "Each document is one chunk."
+      },
+      "NotEquals": {
+        "properties": {
+          "notEquals": {
+            "$ref": "#/components/schemas/ScalarAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "notEquals"
+        ],
+        "title": "NotEquals"
+      },
+      "NotIn": {
+        "properties": {
+          "notIn": {
+            "$ref": "#/components/schemas/ListAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "notIn"
+        ],
+        "title": "NotIn"
+      },
+      "NumberAttribute": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/FilterKey"
+          },
+          "value": {
+            "$ref": "#/components/schemas/FilterNumber"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "NumberAttribute"
+      },
+      "OrAll": {
+        "properties": {
+          "orAll": {
+            "$ref": "#/components/schemas/FilterList"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "orAll"
+        ],
+        "title": "OrAll"
       },
       "ParsingConfiguration": {
         "properties": {
@@ -1862,6 +2087,49 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RetrievalConfiguration"
+      },
+      "RetrievalFilter": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Equals"
+          },
+          {
+            "$ref": "#/components/schemas/NotEquals"
+          },
+          {
+            "$ref": "#/components/schemas/GreaterThan"
+          },
+          {
+            "$ref": "#/components/schemas/GreaterThanOrEquals"
+          },
+          {
+            "$ref": "#/components/schemas/LessThan"
+          },
+          {
+            "$ref": "#/components/schemas/LessThanOrEquals"
+          },
+          {
+            "$ref": "#/components/schemas/In"
+          },
+          {
+            "$ref": "#/components/schemas/NotIn"
+          },
+          {
+            "$ref": "#/components/schemas/StartsWith"
+          },
+          {
+            "$ref": "#/components/schemas/StringContains"
+          },
+          {
+            "$ref": "#/components/schemas/ListContains"
+          },
+          {
+            "$ref": "#/components/schemas/AndAll"
+          },
+          {
+            "$ref": "#/components/schemas/OrAll"
+          }
+        ]
       },
       "RetrievalResult": {
         "properties": {
@@ -2046,6 +2314,23 @@
         "maxLength": 1024,
         "minLength": 1
       },
+      "ScalarAttribute": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/FilterKey"
+          },
+          "value": {
+            "$ref": "#/components/schemas/FilterScalar"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "ScalarAttribute"
+      },
       "SearchType": {
         "type": "string",
         "enum": [
@@ -2054,6 +2339,19 @@
         ],
         "title": "SearchType",
         "description": "Bedrock's `overrideSearchType`."
+      },
+      "StartsWith": {
+        "properties": {
+          "startsWith": {
+            "$ref": "#/components/schemas/StringAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "startsWith"
+        ],
+        "title": "StartsWith"
       },
       "StorageConfiguration": {
         "properties": {
@@ -2079,6 +2377,38 @@
         ],
         "title": "StorageConfiguration",
         "description": "Fixed at creation."
+      },
+      "StringAttribute": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/FilterKey"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "StringAttribute"
+      },
+      "StringContains": {
+        "properties": {
+          "stringContains": {
+            "$ref": "#/components/schemas/StringAttribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stringContains"
+        ],
+        "title": "StringContains",
+        "description": "A string attribute containing the value, or a list attribute with a\nstring member containing it."
       },
       "VectorIngestionConfiguration": {
         "properties": {
@@ -2124,6 +2454,16 @@
             "minimum": 1.0,
             "title": "Numberofresults",
             "default": 5
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

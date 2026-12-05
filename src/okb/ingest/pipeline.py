@@ -15,6 +15,7 @@ from okb.core.chunk import Chunker, TextChunk
 from okb.core.embedding import EmbeddingProvider, InputType
 from okb.core.errors import ParseError, ProviderError
 from okb.core.ids import DataSourceId, DocumentId, KnowledgeBaseId, derive_chunk_id
+from okb.core.metadata import metadata_uri, parse_metadata_file
 from okb.core.model import VectorIngestionConfiguration, stored_version
 from okb.core.parse import ParsedDocument, ParseInput, Parser
 from okb.core.source import DocumentSource, FetchedObject, SourceObject, check_size
@@ -110,12 +111,25 @@ class DocumentRef:
     uri: str
 
 
+def metadata(fetched: FetchedObject) -> dict[str, object]:
+    """The attributes of the document's metadata file, for each of its
+    chunks. Checked before the slow steps: a bad file fails the document."""
+    if fetched.metadata is None:
+        return {}
+    try:
+        return parse_metadata_file(fetched.metadata)
+    except ParseError as e:
+        raise ParseError(f"{metadata_uri(fetched.uri)}: {e.message}") from None
+
+
 def records(
     doc: DocumentRef,
     version: DocumentVersion,
     chunks: list[TextChunk],
     vectors: list[list[float]],
+    attributes: dict[str, object],
 ) -> list[ChunkRecord]:
+    """`attributes`: the document's metadata, on every chunk."""
     return [
         ChunkRecord(
             id=derive_chunk_id(
@@ -131,7 +145,11 @@ def records(
             source_uri=doc.uri,
             text=c.text,
             embedding=vector,
-            metadata={} if c.page_start is None else {PAGE_NUMBER_KEY: c.page_start},
+            metadata=(
+                attributes
+                if c.page_start is None
+                else {**attributes, PAGE_NUMBER_KEY: c.page_start}
+            ),
         )
         for c, vector in zip(chunks, vectors, strict=True)
     ]

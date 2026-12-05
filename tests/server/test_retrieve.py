@@ -28,6 +28,11 @@ DOCUMENTS = {
     "docs/music.txt": "A piano and a violin played all winter.",
 }
 
+METADATA_FILES = {
+    "docs/fruit.md.metadata.json": '{"metadataAttributes": {"topic": "food", "year": 2021}}',
+    "docs/space.txt.metadata.json": '{"metadataAttributes": {"topic": "science", "year": 2024}}',
+}
+
 
 def words(text: str) -> list[float]:
     """A vector counting each vocabulary word, so related texts are near."""
@@ -78,7 +83,7 @@ def server(stub_embedder: StubEmbedder, s3_server: S3Server, env: dict[str, str]
 def knowledge_base(server: str, s3_server: S3Server, bucket: str) -> str:
     """A knowledge base whose one data source holds `DOCUMENTS`, synced.
     Returns its id."""
-    s3_server.put(bucket, dict(DOCUMENTS))
+    s3_server.put(bucket, {**DOCUMENTS, **METADATA_FILES})
     with httpx.Client(base_url=server, timeout=10) as client:
         res = client.post(
             "/v1/knowledge-bases",
@@ -141,6 +146,7 @@ def test_retrieves_the_most_relevant_chunks(
     assert metadata["x-amz-bedrock-kb-source-uri"] == uri
     assert len(metadata["x-amz-bedrock-kb-chunk-id"]) == 32
     uuid.UUID(metadata["x-amz-bedrock-kb-data-source-id"])
+    assert (metadata["topic"], metadata["year"]) == ("science", 2024)
     assert 0 < results[1]["score"] < best["score"] <= 1
 
 
@@ -152,6 +158,31 @@ def test_returns_five_results_by_default(bedrock: Any, knowledge_base: str) -> N
     assert results[0]["location"]["s3Location"]["uri"].endswith("/docs/fruit.md")
     scores = [r["score"] for r in results]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_filters_on_metadata(bedrock: Any, knowledge_base: str) -> None:
+    def retrieve(f: dict[str, Any]) -> list[str]:
+        response = bedrock.retrieve(
+            knowledgeBaseId=knowledge_base,
+            retrievalQuery={"text": "apple"},
+            retrievalConfiguration={"vectorSearchConfiguration": {"filter": f}},
+        )
+        return sorted(
+            r["location"]["s3Location"]["uri"].rsplit("/", 1)[1]
+            for r in response["retrievalResults"]
+        )
+
+    assert retrieve({"equals": {"key": "topic", "value": "science"}}) == ["space.txt"]
+    assert retrieve({"greaterThan": {"key": "year", "value": 2020}}) == ["fruit.md", "space.txt"]
+    assert retrieve({"notIn": {"key": "topic", "value": ["food", "science"]}}) == ["music.txt"]
+    assert retrieve(
+        {
+            "orAll": [
+                {"startsWith": {"key": "topic", "value": "foo"}},
+                {"lessThan": {"key": "year", "value": 2000}},
+            ]
+        }
+    ) == ["fruit.md"]
 
 
 def test_an_unknown_knowledge_base_is_not_found(bedrock: Any) -> None:
@@ -173,6 +204,17 @@ def test_an_unknown_knowledge_base_is_not_found(bedrock: Any) -> None:
                 },
             },
             "overrideSearchType",
+        ),
+        (
+            {
+                "retrievalQuery": {"text": "apple"},
+                "retrievalConfiguration": {
+                    "vectorSearchConfiguration": {
+                        "filter": {"greaterThan": {"key": "year", "value": "2020"}}
+                    }
+                },
+            },
+            "filter.greaterThan.greaterThan.value: must be a number",
         ),
     ],
 )

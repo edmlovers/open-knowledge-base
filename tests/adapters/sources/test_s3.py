@@ -216,6 +216,59 @@ async def test_the_etag_is_the_version(s3_server: S3Server, bucket: str) -> None
     assert fetched.data == b"hello"
 
 
+def md5(data: str) -> str:
+    return hashlib.md5(data.encode()).hexdigest()  # noqa: S324 (S3's ETag)
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 3, 1000])
+async def test_a_metadata_file_counts_in_its_documents_version(
+    s3_server: S3Server, bucket: str, page_size: int
+) -> None:
+    s3_server.put(
+        bucket,
+        {
+            "a.txt": "a",
+            "a.txt.bak": "bak",  # between a.txt and its metadata file
+            "a.txt.metadata.json": "{}",
+            "b.txt": "b",
+            "orphan.txt.metadata.json": "{}",
+            "z.txt": "z",
+            "z.txt.metadata.json": '{"metadataAttributes": {}}',
+        },
+    )
+    s3 = access(s3_server)
+    s3.page_size = page_size
+    async with s3.open(configuration(bucket)) as source:
+        versions: dict[str, str] = {}
+        cursor: str | None = None
+        while True:
+            page = await source.list(cursor)
+            versions |= {o.uri.rsplit("/", 1)[1]: o.version for o in page.objects}
+            if (cursor := page.next_cursor) is None:
+                break
+        fetched = await source.fetch(f"s3://{bucket}/a.txt", max_bytes=1000)
+        plain = await source.fetch(f"s3://{bucket}/b.txt", max_bytes=1000)
+
+    # Whichever page a metadata file is on.
+    assert versions == {
+        "a.txt": f"{md5('a')}+{md5('{}')}",
+        "a.txt.bak": md5("bak"),
+        "b.txt": md5("b"),
+        "z.txt": f"{md5('z')}+{md5('{"metadataAttributes": {}}')}",
+    }
+    assert (fetched.version, fetched.data, fetched.metadata) == (versions["a.txt"], b"a", b"{}")
+    assert (plain.version, plain.metadata) == (md5("b"), None)
+
+
+async def test_a_metadata_file_larger_than_the_limit_is_not_read(
+    s3_server: S3Server, bucket: str
+) -> None:
+    s3_server.put(bucket, {"a.txt": "a", "a.txt.metadata.json": " " * (10 * 1024 + 1)})
+    async with access(s3_server).open(configuration(bucket)) as source:
+        with pytest.raises(ParseError, match=r"metadata file is 10\.0 KiB; the limit is 10 KiB"):
+            await source.fetch(f"s3://{bucket}/a.txt", max_bytes=1000)
+
+
 async def test_fetch_errors(s3_server: S3Server, bucket: str) -> None:
     async with access(s3_server).open(configuration(bucket)) as source:
         with pytest.raises(InvalidInputError, match="no longer in bucket"):

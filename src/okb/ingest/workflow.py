@@ -574,6 +574,7 @@ class SyncWorkflows(DBOSConfiguredInstance):
             # The size was checked when listed; the source checks it again.
             fetched = await pipeline.fetch(source, SourceObject(task.uri, version="", size=0))
         version = DocumentVersion(fetched.version, config_hash)
+        attributes = pipeline.metadata(fetched)
         parsed = await pipeline.parse(parser, fetched)
         chunks = await pipeline.chunk(chunker, parsed)
         vectors = await pipeline.embed(
@@ -581,7 +582,9 @@ class SyncWorkflows(DBOSConfiguredInstance):
         )
         ref = DocumentRef(kb.id, ds.id, task.document_id, task.uri)
         await pipeline.upsert(
-            self._store(plan), plan.index, pipeline.records(ref, version, chunks, vectors)
+            self._store(plan),
+            plan.index,
+            pipeline.records(ref, version, chunks, vectors, attributes),
         )
         return version
 

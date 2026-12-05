@@ -2,11 +2,13 @@ import { useMutation } from '@tanstack/vue-query'
 import { api, errorMessage, type Schemas } from '@/shared/api/client'
 
 export type RetrievalResult = Schemas['RetrievalResult']
+export type RetrievalFilter = Schemas['RetrievalFilter']
 
 export interface RetrieveInput {
   knowledgeBaseId: string
   text: string
   numberOfResults: number
+  filter?: RetrievalFilter
 }
 
 // Bedrock's `Retrieve`, the same call the AWS SDK makes.
@@ -18,7 +20,10 @@ export function useRetrieve() {
         body: {
           retrievalQuery: { text: input.text, type: 'TEXT' },
           retrievalConfiguration: {
-            vectorSearchConfiguration: { numberOfResults: input.numberOfResults },
+            vectorSearchConfiguration: {
+              numberOfResults: input.numberOfResults,
+              filter: input.filter,
+            },
           },
         },
       })

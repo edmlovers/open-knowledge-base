@@ -5,7 +5,8 @@ from typing import Any
 import pytest
 
 from okb.core.embedding import InputType
-from okb.core.errors import ConfigError, NotFoundError, ProviderError
+from okb.core.errors import ConfigError, InvalidInputError, NotFoundError, ProviderError
+from okb.core.filter import FilterOp, retrieval_filter_adapter
 from okb.core.ids import (
     ChunkId,
     KnowledgeBaseId,
@@ -20,7 +21,7 @@ from okb.core.model import (
     SearchType,
     StorageConfiguration,
 )
-from okb.core.vector import IndexRef, ScoredChunk, VectorQuery
+from okb.core.vector import IndexRef, ScoredChunk, VectorQuery, VectorStoreCapabilities
 from okb.query.retrieve import RetrieveRequest, RetrieveService
 
 NOW = datetime(2026, 12, 5, tzinfo=UTC)
@@ -69,8 +70,9 @@ class Embedder:
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, filter_ops: frozenset[FilterOp] = frozenset(FilterOp)) -> None:
         self.queries: list[tuple[IndexRef, VectorQuery]] = []
+        self.capabilities = VectorStoreCapabilities(hybrid_search=False, filter_ops=filter_ops)
 
     async def query(self, index: IndexRef, query: VectorQuery) -> list[ScoredChunk]:
         self.queries.append((index, query))
@@ -176,3 +178,38 @@ async def test_a_vector_of_the_wrong_size_is_a_provider_error() -> None:
 def test_a_blank_query_is_invalid(text: str) -> None:
     with pytest.raises(ValueError, match="text"):
         RetrieveRequest.model_validate({"retrievalQuery": {"text": text}})
+
+
+FILTER = {
+    "andAll": [
+        {"equals": {"key": "team", "value": "search"}},
+        {
+            "orAll": [
+                {"startsWith": {"key": "title", "value": "a"}},
+                {"listContains": {"key": "tags", "value": "b"}},
+            ]
+        },
+    ]
+}
+
+
+async def test_passes_the_filter_to_the_store() -> None:
+    store = Store()
+    await service(Repository(KB), Embedder([1.0, 0.0]), store).retrieve(
+        KB.id, request(filter=FILTER)
+    )
+    assert store.queries[0][1].filter == retrieval_filter_adapter.validate_python(FILTER)
+
+
+async def test_a_filter_the_store_cannot_run_is_invalid() -> None:
+    store = Store(frozenset({FilterOp.EQUALS, FilterOp.LIST_CONTAINS}))
+    with pytest.raises(InvalidInputError, match="does not support the filter operator startsWith"):
+        await service(Repository(KB), Embedder([1.0, 0.0]), store).retrieve(
+            KB.id, request(filter=FILTER)
+        )
+    assert store.queries == []
+
+
+def test_an_invalid_filter_names_where_it_is() -> None:
+    with pytest.raises(ValueError, match=r"filter\.equals\.equals\.value"):
+        request(filter={"equals": {"key": "k", "value": {"a": 1}}})

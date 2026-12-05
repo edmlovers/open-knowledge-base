@@ -15,7 +15,8 @@ class SourceObject:
     uri: str
     """e.g. `s3://bucket/key`."""
     version: str
-    """Changes whenever the content changes (S3 ETag)."""
+    """Changes whenever the content or the document's metadata file changes
+    (see `okb.core.metadata.document_version`)."""
     size: int
 
 
@@ -30,19 +31,25 @@ class ListPage:
 class FetchedObject:
     uri: str
     version: str
+    """As `SourceObject.version`, of what was read."""
     content_type: str | None
     data: bytes
+    metadata: bytes | None = None
+    """The document's metadata file, if it has one."""
 
 
 class DocumentSource(Protocol):
     async def list(self, cursor: str | None) -> ListPage:
-        """Lists documents one page at a time. Sidecar `*.metadata.json`
-        files are not returned as documents."""
+        """Lists documents one page at a time. Metadata files
+        (`*.metadata.json`) are not documents: they count in their document's
+        version."""
         ...
 
     async def fetch(self, uri: str, *, max_bytes: int) -> FetchedObject:
-        """Reads a document. Fails with `ParseError` (see `check_size`) without
-        reading it if it is larger than `max_bytes`."""
+        """Reads a document and its metadata file. Fails with `ParseError`
+        (see `check_size`) without reading it if it is larger than
+        `max_bytes`, or if its metadata file is larger than
+        `okb.core.metadata.MAX_METADATA_BYTES`."""
         ...
 
 

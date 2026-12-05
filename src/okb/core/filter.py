@@ -9,14 +9,33 @@
 
 Each vector store adapter translates this tree into its own filter
 expression and advertises which operators it supports.
+
+A filter names exactly one operator. Values are checked against the operator
+when the request is parsed: comparisons take numbers, `in` and `notIn` a list,
+`startsWith` and `stringContains` a string. A chunk whose attribute has
+another type, or that lacks it, does not match (except under `notEquals` and
+`notIn`, which match what lacks the key, as in Bedrock).
 """
 
 from collections.abc import Iterator
 from enum import StrEnum
+from typing import Annotated, Any
 
-from pydantic import Field, JsonValue, TypeAdapter
+from pydantic import (
+    Discriminator,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    Tag,
+    TypeAdapter,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
+from pydantic_core import PydanticCustomError
 
-from okb.core.schema import ApiModel
+from okb.core.schema import ApiModel, FiniteFloat
 
 
 class FilterOp(StrEnum):
@@ -35,61 +54,119 @@ class FilterOp(StrEnum):
     LIST_CONTAINS = "listContains"
 
 
-class FilterAttribute(ApiModel):
-    key: str
-    value: JsonValue
+MAX_KEY_LENGTH = 100
+"""Bedrock's limit for a filter key."""
+
+MIN_CHILDREN, MAX_CHILDREN = 2, 5
+"""Bedrock's limits for the filters of `andAll` and `orAll`."""
 
 
-class Equals(ApiModel):
-    equals: FilterAttribute
+def _one_error(expected: str) -> WrapValidator:
+    """Reports a value of the wrong type once, rather than once per type of
+    the union."""
+
+    def validate(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        try:
+            return handler(value)
+        except ValidationError:
+            raise PydanticCustomError("filter_value", f"must be {expected}") from None
+
+    return WrapValidator(validate)
 
 
-class NotEquals(ApiModel):
-    not_equals: FilterAttribute
+type FilterNumber = Annotated[StrictInt | FiniteFloat, _one_error("a number")]
+type FilterScalar = Annotated[
+    StrictStr | StrictBool | StrictInt | FiniteFloat, _one_error("a string, number or boolean")
+]
+"""A metadata value that is not a list. Strict: `true` is never 1, `"1"` never 1."""
+
+type FilterKey = Annotated[str, Field(min_length=1, max_length=MAX_KEY_LENGTH)]
 
 
-class GreaterThan(ApiModel):
-    greater_than: FilterAttribute
+class ScalarAttribute(ApiModel, frozen=True):
+    key: FilterKey
+    value: FilterScalar
 
 
-class GreaterThanOrEquals(ApiModel):
-    greater_than_or_equals: FilterAttribute
+class NumberAttribute(ApiModel, frozen=True):
+    key: FilterKey
+    value: FilterNumber
 
 
-class LessThan(ApiModel):
-    less_than: FilterAttribute
+class StringAttribute(ApiModel, frozen=True):
+    key: FilterKey
+    value: StrictStr
 
 
-class LessThanOrEquals(ApiModel):
-    less_than_or_equals: FilterAttribute
+class ListAttribute(ApiModel, frozen=True):
+    key: FilterKey
+    value: Annotated[
+        list[FilterScalar],
+        Field(min_length=1),
+        _one_error("a non-empty list of strings, numbers or booleans"),
+    ]
 
 
-class In(ApiModel):
-    in_: FilterAttribute = Field(alias="in")
+class Equals(ApiModel, frozen=True):
+    equals: ScalarAttribute
 
 
-class NotIn(ApiModel):
-    not_in: FilterAttribute
+class NotEquals(ApiModel, frozen=True):
+    not_equals: ScalarAttribute
 
 
-class StartsWith(ApiModel):
-    starts_with: FilterAttribute
+class GreaterThan(ApiModel, frozen=True):
+    greater_than: NumberAttribute
 
 
-class StringContains(ApiModel):
-    string_contains: FilterAttribute
+class GreaterThanOrEquals(ApiModel, frozen=True):
+    greater_than_or_equals: NumberAttribute
 
 
-class ListContains(ApiModel):
-    list_contains: FilterAttribute
+class LessThan(ApiModel, frozen=True):
+    less_than: NumberAttribute
 
 
-class AndAll(ApiModel):
-    and_all: list[RetrievalFilter]
+class LessThanOrEquals(ApiModel, frozen=True):
+    less_than_or_equals: NumberAttribute
 
 
-class OrAll(ApiModel):
-    or_all: list[RetrievalFilter]
+class In(ApiModel, frozen=True):
+    in_: ListAttribute = Field(alias="in")
+
+
+class NotIn(ApiModel, frozen=True):
+    not_in: ListAttribute
+
+
+class StartsWith(ApiModel, frozen=True):
+    starts_with: StringAttribute
+
+
+class StringContains(ApiModel, frozen=True):
+    """A string attribute containing the value, or a list attribute with a
+    string member containing it."""
+
+    string_contains: StringAttribute
+
+
+class ListContains(ApiModel, frozen=True):
+    """A list attribute with a member equal to the value."""
+
+    list_contains: ScalarAttribute
+
+
+type FilterList = Annotated[
+    list[RetrievalFilter], Field(min_length=MIN_CHILDREN, max_length=MAX_CHILDREN)
+]
+
+
+class AndAll(ApiModel, frozen=True):
+    and_all: FilterList
+
+
+class OrAll(ApiModel, frozen=True):
+    or_all: FilterList
 
 
 type LeafFilter = (
@@ -106,8 +183,6 @@ type LeafFilter = (
     | ListContains
 )
 
-type RetrievalFilter = LeafFilter | AndAll | OrAll
-
 _LEAF_OPS: dict[type[ApiModel], FilterOp] = {
     Equals: FilterOp.EQUALS,
     NotEquals: FilterOp.NOT_EQUALS,
@@ -122,8 +197,55 @@ _LEAF_OPS: dict[type[ApiModel], FilterOp] = {
     ListContains: FilterOp.LIST_CONTAINS,
 }
 
+_TAGS: dict[type[ApiModel], str] = {**_LEAF_OPS, AndAll: "andAll", OrAll: "orAll"}
+
+
+def _tag(value: Any) -> str | None:
+    """The operator a filter names: its only key in JSON, its class in Python.
+    `None` (an error) for anything else."""
+    if isinstance(value, dict):
+        if len(value) == 1:
+            [key] = value
+            return key if key in _TAGS.values() else None
+        return None
+    return _TAGS.get(type(value))
+
+
+type RetrievalFilter = Annotated[
+    Annotated[Equals, Tag(FilterOp.EQUALS)]
+    | Annotated[NotEquals, Tag(FilterOp.NOT_EQUALS)]
+    | Annotated[GreaterThan, Tag(FilterOp.GREATER_THAN)]
+    | Annotated[GreaterThanOrEquals, Tag(FilterOp.GREATER_THAN_OR_EQUALS)]
+    | Annotated[LessThan, Tag(FilterOp.LESS_THAN)]
+    | Annotated[LessThanOrEquals, Tag(FilterOp.LESS_THAN_OR_EQUALS)]
+    | Annotated[In, Tag(FilterOp.IN)]
+    | Annotated[NotIn, Tag(FilterOp.NOT_IN)]
+    | Annotated[StartsWith, Tag(FilterOp.STARTS_WITH)]
+    | Annotated[StringContains, Tag(FilterOp.STRING_CONTAINS)]
+    | Annotated[ListContains, Tag(FilterOp.LIST_CONTAINS)]
+    | Annotated[AndAll, Tag("andAll")]
+    | Annotated[OrAll, Tag("orAll")],
+    Discriminator(
+        _tag,
+        custom_error_type="filter_operator",
+        custom_error_message=(
+            "a filter must have exactly one of the keys " + ", ".join(_TAGS.values())
+        ),
+    ),
+]
+
 retrieval_filter_adapter: TypeAdapter[RetrievalFilter] = TypeAdapter(RetrievalFilter)
 """Parses and serializes `RetrievalFilter` JSON."""
+
+
+type Attribute = ScalarAttribute | NumberAttribute | StringAttribute | ListAttribute
+
+
+def leaf(f: LeafFilter) -> tuple[FilterOp, Attribute]:
+    """A leaf filter's operator and attribute."""
+    [name] = type(f).model_fields
+    attribute: Attribute = getattr(f, name)
+    return _LEAF_OPS[type(f)], attribute
 
 
 def filter_ops(f: RetrievalFilter) -> Iterator[FilterOp]:
