@@ -13,12 +13,19 @@ from typing import Annotated
 from pydantic import Field, JsonValue, StringConstraints
 
 from okb.core.embedding import EmbeddingProvider, InputType
-from okb.core.errors import ConfigError, NotFoundError, ProviderError
+from okb.core.errors import ConfigError, InvalidInputError, NotFoundError, ProviderError
+from okb.core.filter import RetrievalFilter, filter_ops
 from okb.core.ids import KnowledgeBaseId
 from okb.core.model import KnowledgeBase
 from okb.core.repository import KnowledgeBaseRepository
 from okb.core.schema import ApiModel, ApiOutput
-from okb.core.vector import IndexRef, ScoredChunk, VectorQuery, VectorStore
+from okb.core.vector import (
+    IndexRef,
+    ScoredChunk,
+    VectorQuery,
+    VectorStore,
+    VectorStoreCapabilities,
+)
 
 DEFAULT_NUMBER_OF_RESULTS = 5
 MAX_NUMBER_OF_RESULTS = 100
@@ -49,6 +56,8 @@ class VectorSearchConfiguration(ApiModel):
     number_of_results: int = Field(
         default=DEFAULT_NUMBER_OF_RESULTS, ge=1, le=MAX_NUMBER_OF_RESULTS
     )
+    filter: RetrievalFilter | None = None
+    """Only chunks whose metadata matches."""
 
 
 class RetrievalConfiguration(ApiModel):
@@ -118,6 +127,17 @@ def retrieval_result(chunk: ScoredChunk) -> RetrievalResult:
 # ------------------------------------------------------------------ service --
 
 
+def check_filter(f: RetrievalFilter, capabilities: VectorStoreCapabilities) -> None:
+    """Fails with `InvalidInputError` if the store cannot run every operator of
+    the filter: a filter is never ignored."""
+    missing = sorted(op.value for op in set(filter_ops(f)) - capabilities.filter_ops)
+    if missing:
+        raise InvalidInputError(
+            f"the knowledge base's vector store does not support the filter "
+            f"operator{'s' if len(missing) > 1 else ''} {', '.join(missing)}"
+        )
+
+
 class RetrieveService:
     """`embedders` and `vector_stores` hold the adapters by catalog id."""
 
@@ -153,6 +173,8 @@ class RetrieveService:
                 retryable=False,
             )
         search = request.retrieval_configuration.vector_search_configuration
+        if search.filter is not None:
+            check_filter(search.filter, store.capabilities)
         chunks = await store.query(
             IndexRef(
                 knowledge_base_id=kb.id,
@@ -163,7 +185,7 @@ class RetrieveService:
                 embedding=embedding,
                 text=text,
                 search_type=kb.default_search_type,
-                filter=None,
+                filter=search.filter,
                 limit=search.number_of_results,
             ),
         )

@@ -10,9 +10,10 @@ fixed-name bookkeeping columns, an HNSW (or IVFFlat) index on the vector and a
 `tsvector` column for the keyword side of hybrid search (fused with RRF).
 """
 
+import logging
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import psycopg
 from psycopg import sql
@@ -20,7 +21,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
-from okb.core.filter import FilterOp
+from okb.core.filter import AndAll, FilterOp, OrAll, RetrievalFilter, leaf
 from okb.core.ids import ChunkId, DataSourceId, DocumentId
 from okb.core.model import FieldMapping, SearchType
 from okb.core.vector import (
@@ -34,6 +35,8 @@ from okb.core.vector import (
     VectorQuery,
     VectorStoreCapabilities,
 )
+
+log = logging.getLogger(__name__)
 
 CAPABILITIES = VectorStoreCapabilities(hybrid_search=True, filter_ops=frozenset(FilterOp))
 """What the pgvector adapter supports: hybrid search and every filter operator."""
@@ -328,20 +331,22 @@ class PgVectorStore:
         """
         if query.search_type is not SearchType.SEMANTIC:
             raise _not_yet("hybrid search")
-        if query.filter is not None:
-            raise _not_yet("metadata filters")
         f = index.field_mapping
         check_names(index.index_name, f)
+        where, params = "", {"vector": _vector(query.embedding), "limit": query.limit}
+        if query.filter is not None:
+            condition = FilterSql(_quote(f.metadata_field))
+            where = f" WHERE {condition.condition(query.filter)}"
+            params |= condition.params
         statement = (
             # A `uuid` key reads back as 8-4-4-4-12; okb's ids are the bare 32 digits.
             f"SELECT replace({_quote(f.primary_key_field)}::text, '-', ''),"  # noqa: S608 (checked names)
             " document_id, data_source_id,"
             f" source_uri, {_quote(f.text_field)}, {_quote(f.metadata_field)},"
             f" {_quote(f.vector_field)} <=> %(vector)s::vector AS distance"
-            f" FROM {_quote_table(index.index_name)}"
+            f" FROM {_quote_table(index.index_name)}{where}"
             " ORDER BY distance LIMIT %(limit)s"
         )
-        params = {"vector": _vector(query.embedding), "limit": query.limit}
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 # An HNSW scan returns at most `ef_search` rows (40 by default).
@@ -349,6 +354,8 @@ class PgVectorStore:
                     "SELECT set_config('hnsw.ef_search', %s, true)",
                     (str(max(DEFAULT_EF_SEARCH, query.limit)),),
                 )
+                if query.filter is not None:
+                    await _scan_until_enough(conn)
                 rows = await (await conn.execute(sql.SQL(statement), params)).fetchall()
         except psycopg.Error as e:
             raise _storage_error(e) from e
@@ -397,6 +404,117 @@ class PgVectorStore:
             StoredDocumentVersion(document_id=DocumentId(doc_id), document_version=version)
             for doc_id, version in rows
         ]
+
+
+async def _scan_until_enough(conn: psycopg.AsyncConnection) -> None:
+    """Makes a filtered HNSW scan go on until it finds enough matching rows,
+    rather than filter only the `ef_search` nearest. Needs pgvector 0.8; with
+    an older one, filtered searches may return fewer results."""
+    try:
+        async with conn.transaction():  # a savepoint: a failure leaves the query's open
+            await conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+    except psycopg.Error as e:
+        log.warning("filtered searches may return fewer results (pgvector < 0.8?): %s", e)
+
+
+class FilterSql:
+    """A `RetrievalFilter` as a SQL condition on the metadata column (`jsonb`).
+
+    Keys and values are bound as named parameters (`params`), never written
+    into the SQL. Every condition is true or false, never null, so negations
+    match the chunks that lack the key, as in Bedrock.
+    """
+
+    def __init__(self, column: str) -> None:
+        self._column = column
+        """Quoted."""
+        self.params: dict[str, object] = {}
+
+    def condition(self, f: RetrievalFilter) -> str:
+        match f:
+            case AndAll(and_all=children):
+                return "(" + " AND ".join(self.condition(c) for c in children) + ")"
+            case OrAll(or_all=children):
+                return "(" + " OR ".join(self.condition(c) for c in children) + ")"
+            case _:
+                op, a = leaf(f)
+                attr = self._attribute(a.key)
+                return _LEAF_SQL[op](attr, lambda cast: self._param(a.value, cast))
+
+    def _attribute(self, key: str) -> str:
+        return f"({self._column} -> {self._param(key, 'text')})"
+
+    def _param(self, value: object, cast: str) -> str:
+        name = f"f{len(self.params)}"
+        self.params[name] = Jsonb(value) if cast == "jsonb" else value
+        return f"%({name})s::{cast}"
+
+
+type _Bind = Callable[[str], str]
+"""Binds the filter's value as a parameter cast to the given type; returns
+the placeholder."""
+
+
+def _equals(attr: str, bind: _Bind) -> str:
+    # jsonb compares numbers by value: 1 equals 1.0.
+    return f"coalesce({attr} = {bind('jsonb')}, false)"
+
+
+def _in(attr: str, bind: _Bind) -> str:
+    return f"coalesce({bind('jsonb')} @> jsonb_build_array({attr}), false)"
+
+
+def _compare(op: str) -> Callable[[str, _Bind], str]:
+    def compare(attr: str, bind: _Bind) -> str:
+        # CASE, not AND: Postgres may evaluate either side of an AND first,
+        # and casting a string to numeric fails.
+        return (
+            f"(CASE WHEN jsonb_typeof({attr}) = 'number'"
+            f" THEN ({attr})::numeric {op} {bind('numeric')} ELSE false END)"
+        )
+
+    return compare
+
+
+def _starts_with(attr: str, bind: _Bind) -> str:
+    return (
+        f"(CASE WHEN jsonb_typeof({attr}) = 'string'"
+        f" THEN starts_with({attr} #>> '{{}}', {bind('text')}) ELSE false END)"
+    )
+
+
+def _string_contains(attr: str, bind: _Bind) -> str:
+    value = bind("text")
+    member = f"jsonb_typeof(e) = 'string' AND strpos(e #>> '{{}}', {value}) > 0"
+    return (
+        f"(CASE jsonb_typeof({attr})"
+        f" WHEN 'string' THEN strpos({attr} #>> '{{}}', {value}) > 0"
+        f" WHEN 'array' THEN EXISTS (SELECT FROM jsonb_array_elements({attr}) e WHERE {member})"
+        " ELSE false END)"
+    )
+
+
+def _list_contains(attr: str, bind: _Bind) -> str:
+    return (
+        f"(CASE WHEN jsonb_typeof({attr}) = 'array'"
+        f" THEN {attr} @> jsonb_build_array({bind('jsonb')}) ELSE false END)"
+    )
+
+
+_LEAF_SQL: dict[FilterOp, Callable[[str, _Bind], str]] = {
+    FilterOp.EQUALS: _equals,
+    FilterOp.NOT_EQUALS: lambda attr, bind: f"NOT {_equals(attr, bind)}",
+    FilterOp.GREATER_THAN: _compare(">"),
+    FilterOp.GREATER_THAN_OR_EQUALS: _compare(">="),
+    FilterOp.LESS_THAN: _compare("<"),
+    FilterOp.LESS_THAN_OR_EQUALS: _compare("<="),
+    FilterOp.IN: _in,
+    FilterOp.NOT_IN: lambda attr, bind: f"NOT {_in(attr, bind)}",
+    FilterOp.STARTS_WITH: _starts_with,
+    FilterOp.STRING_CONTAINS: _string_contains,
+    FilterOp.LIST_CONTAINS: _list_contains,
+}
+"""Each leaf operator's condition on an attribute (a `jsonb` expression)."""
 
 
 def _vector(values: list[float]) -> str:

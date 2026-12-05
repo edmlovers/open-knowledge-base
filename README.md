@@ -170,7 +170,7 @@ An embedding model entry used by a knowledge base is **immutable**. Changing its
 
 | API | Status |
 |---|---|
-| `Retrieve` | Semantic search; filters, hybrid search and reranking planned for v1 |
+| `Retrieve` | Semantic search with metadata filters; hybrid search and reranking planned for v1 |
 | `IngestKnowledgeBaseDocuments` / `DeleteKnowledgeBaseDocuments` / `GetKnowledgeBaseDocuments` | Planned for v1 (S3 locations) |
 | `StartIngestionJob` / `StopIngestionJob` / `GetIngestionJob` / `ListIngestionJobs` equivalents | In the control-plane API |
 | `RetrieveAndGenerate` (+ streaming) | Later |
@@ -198,6 +198,8 @@ for result in response["retrievalResults"]:
 ```
 
 Scores are cosine similarities mapped to 0–1, as OpenSearch (Bedrock's default store) computes them. Request fields okb does not support yet are refused with a `ValidationException` rather than ignored.
+
+To filter on metadata, put a `<file>.metadata.json` next to a document, as for Bedrock: `{"metadataAttributes": {"team": "search", "year": 2024}}` (strings, numbers, booleans or lists of strings, up to 10 KiB). A sync attaches the attributes to every chunk of the document, and re-indexes the document when the file changes. `vectorSearchConfiguration.filter` then takes Bedrock's `RetrievalFilter`, with every operator: `equals`, `notEquals`, `greaterThan(OrEquals)`, `lessThan(OrEquals)`, `in`, `notIn`, `startsWith`, `stringContains`, `listContains`, `andAll` and `orAll`. On pgvector, filtered searches need pgvector 0.8 or later to always return `numberOfResults` chunks.
 
 ## Roadmap
 

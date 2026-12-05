@@ -18,7 +18,7 @@ import {
   NText,
 } from 'naive-ui'
 import { useKnowledgeBases } from '@/features/knowledge-bases/api'
-import { type RetrievalResult, useRetrieve } from './api'
+import { type RetrievalFilter, type RetrievalResult, useRetrieve } from './api'
 
 const SYSTEM_KEY_PREFIX = 'x-amz-bedrock-kb-'
 
@@ -37,13 +37,36 @@ watch(knowledgeBaseId, (id) => {
 })
 const text = ref('')
 const numberOfResults = ref<number | null>(5)
+const filterText = ref('')
+
+const FILTER_EXAMPLE = '{ "equals": { "key": "team", "value": "search" } }'
+
+// The filter box holds Bedrock's `RetrievalFilter` JSON. Only its syntax is
+// checked here; the server says what else is wrong with it.
+const filter = computed<{ value?: RetrievalFilter; error?: string }>(() => {
+  const text = filterText.value.trim()
+  if (text === '') return {}
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch (e) {
+    return { error: `Not valid JSON: ${e instanceof Error ? e.message : String(e)}` }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { error: 'A filter is a JSON object, such as ' + FILTER_EXAMPLE }
+  }
+  return { value: value as RetrievalFilter }
+})
 
 const options = computed(() =>
   (knowledgeBases.data.value ?? []).map((kb) => ({ label: kb.name, value: kb.knowledgeBaseId })),
 )
 const canRun = computed(
   () =>
-    knowledgeBaseId.value !== null && text.value.trim() !== '' && numberOfResults.value !== null,
+    knowledgeBaseId.value !== null &&
+    text.value.trim() !== '' &&
+    numberOfResults.value !== null &&
+    filter.value.error === undefined,
 )
 
 function run() {
@@ -52,6 +75,7 @@ function run() {
     knowledgeBaseId: knowledgeBaseId.value,
     text: text.value,
     numberOfResults: numberOfResults.value,
+    filter: filter.value.value,
   })
 }
 
@@ -96,6 +120,19 @@ function system(result: RetrievalResult, name: string): string {
       </NFormItem>
       <NFormItem label="Number of results">
         <NInputNumber v-model:value="numberOfResults" :min="1" :max="100" :precision="0" />
+      </NFormItem>
+      <NFormItem
+        label="Metadata filter (optional)"
+        :validation-status="filter.error ? 'error' : undefined"
+        :feedback="filter.error"
+      >
+        <NInput
+          v-model:value="filterText"
+          type="textarea"
+          class="filter"
+          :autosize="{ minRows: 2, maxRows: 12 }"
+          :placeholder="FILTER_EXAMPLE"
+        />
       </NFormItem>
       <NButton
         type="primary"
@@ -153,6 +190,9 @@ function system(result: RetrievalResult, name: string): string {
 .chunk {
   white-space: pre-wrap;
   margin: 0 0 8px;
+}
+.filter :deep(textarea) {
+  font-family: monospace;
 }
 .ids {
   font-size: 12px;

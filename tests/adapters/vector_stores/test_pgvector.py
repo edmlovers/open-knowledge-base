@@ -1,12 +1,13 @@
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from typing import Any
 
 import psycopg
 import pytest
 
 from okb.adapters.vector_stores.pgvector import PgVectorStore, create_table_sql
 from okb.core.errors import InvalidInputError, StorageError, UnsupportedError
-from okb.core.filter import Equals
+from okb.core.filter import FilterOp, retrieval_filter_adapter
 from okb.core.ids import (
     ChunkId,
     DataSourceId,
@@ -363,16 +364,125 @@ async def test_returns_more_results_than_hnsw_scans_by_default(
     assert len(await store.query(ref, semantic(vector(1, 0), 50))) == 50
 
 
-async def test_hybrid_search_and_filters_are_not_there_yet(store: PgVectorStore) -> None:
+async def test_hybrid_search_is_not_there_yet(store: PgVectorStore) -> None:
     query = semantic(vector(1, 0), 1)
     with pytest.raises(UnsupportedError, match="hybrid"):
         await store.query(spec().index, replace(query, search_type=SearchType.HYBRID))
-    with pytest.raises(UnsupportedError, match="filters"):
-        await store.query(
-            spec().index,
-            replace(query, filter=Equals.model_validate({"equals": {"key": "k", "value": 1}})),
-        )
     assert store.capabilities.hybrid_search
+    assert store.capabilities.filter_ops == frozenset(FilterOp)
+
+
+METADATA: dict[str, dict[str, Any]] = {
+    "a": {"team": "search", "year": 2023, "tags": ["x", "y"], "draft": False, "title": "Hello"},
+    "b": {"team": "ingest", "year": 2024.5, "tags": ["y"], "title": "Goodbye"},
+    "c": {"team": "search", "year": "2025"},
+    "d": {},
+    "e": {"team": 7, "tags": "x"},
+}
+"""Chunk metadata, by chunk text. `c` and `e` have unusual types."""
+
+
+@pytest.fixture
+async def filtered(store: PgVectorStore, vector_db_url: str) -> IndexRef:
+    run(vector_db_url, *create_table_sql("filtered", FieldMapping(), 8))
+    ref = spec("filtered").index
+    ds, doc = new_data_source_id(), new_document_id()
+    await store.upsert(
+        ref,
+        [
+            replace(chunk(f"{i:032x}", doc, ds, "v1", name), metadata=metadata)
+            for i, (name, metadata) in enumerate(METADATA.items())
+        ],
+    )
+    return ref
+
+
+def eq(key: str, value: object) -> dict[str, Any]:
+    return {"equals": {"key": key, "value": value}}
+
+
+@pytest.mark.parametrize(
+    ("f", "expected"),
+    [
+        (eq("team", "search"), "ac"),
+        (eq("year", 2023.0), "a"),  # numbers compare by value
+        (eq("draft", False), "a"),
+        (eq("team", 7), "e"),
+        (eq("missing", "x"), ""),
+        ({"notEquals": {"key": "team", "value": "search"}}, "bde"),  # with those lacking it
+        ({"greaterThan": {"key": "year", "value": 2023}}, "b"),  # "2025" is not a number
+        ({"greaterThanOrEquals": {"key": "year", "value": 2023}}, "ab"),
+        ({"lessThan": {"key": "year", "value": 2024}}, "a"),
+        ({"lessThanOrEquals": {"key": "year", "value": 2024.5}}, "ab"),
+        ({"in": {"key": "team", "value": ["search", 7]}}, "ace"),
+        ({"notIn": {"key": "team", "value": ["search"]}}, "bde"),
+        ({"startsWith": {"key": "title", "value": "Hel"}}, "a"),
+        ({"startsWith": {"key": "team", "value": "se"}}, "ac"),
+        ({"stringContains": {"key": "title", "value": "ood"}}, "b"),
+        ({"stringContains": {"key": "tags", "value": "x"}}, "ae"),  # a list member, or a string
+        ({"listContains": {"key": "tags", "value": "y"}}, "ab"),
+        ({"listContains": {"key": "tags", "value": "x"}}, "a"),  # not the string
+        ({"andAll": [eq("team", "search"), {"greaterThan": {"key": "year", "value": 0}}]}, "a"),
+        (
+            {"orAll": [eq("team", "ingest"), {"listContains": {"key": "tags", "value": "x"}}]},
+            "ab",
+        ),
+        (
+            {
+                "andAll": [
+                    {"orAll": [eq("team", "search"), eq("team", "ingest")]},
+                    {"notEquals": {"key": "draft", "value": False}},
+                ]
+            },
+            "bc",
+        ),
+    ],
+)
+async def test_filters_on_metadata(
+    store: PgVectorStore, filtered: IndexRef, f: dict[str, Any], expected: str
+) -> None:
+    query = replace(semantic(vector(1, 0), 10), filter=retrieval_filter_adapter.validate_python(f))
+    assert "".join(sorted(c.text for c in await store.query(filtered, query))) == expected
+
+
+async def test_filter_keys_and_values_are_parameters(
+    store: PgVectorStore, filtered: IndexRef
+) -> None:
+    sneaky = "x') OR true OR ('"
+    for f in (eq(sneaky, sneaky), {"startsWith": {"key": "title", "value": "%"}}):
+        query = replace(
+            semantic(vector(1, 0), 10), filter=retrieval_filter_adapter.validate_python(f)
+        )
+        assert await store.query(filtered, query) == []
+
+
+async def test_a_filtered_search_returns_enough_results(
+    store: PgVectorStore, vector_db_url: str
+) -> None:
+    run(vector_db_url, *create_table_sql("sparse", FieldMapping(), 8))
+    name = vector_db_url.rsplit("/", 1)[1]
+    run(vector_db_url, f'ALTER DATABASE "{name}" SET enable_seqscan = off')
+    ref = spec("sparse").index
+    ds, doc = new_data_source_id(), new_document_id()
+    # The matching chunks are the farthest: an HNSW scan of the 40 nearest
+    # would find none.
+    await store.upsert(
+        ref,
+        [
+            replace(
+                chunk(f"{i:032x}", doc, ds, "v1"),
+                embedding=vector(1, i),
+                metadata={"keep": i >= 90},
+            )
+            for i in range(100)
+        ],
+    )
+
+    query = replace(
+        semantic(vector(1, 0), 10),
+        filter=retrieval_filter_adapter.validate_python(eq("keep", True)),
+    )
+    assert len(await store.query(ref, query)) == 10
 
 
 async def test_query_failures_are_storage_errors(store: PgVectorStore) -> None:

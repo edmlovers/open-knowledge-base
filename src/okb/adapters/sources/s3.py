@@ -6,8 +6,8 @@ environment variables with its keys. Without keys, botocore's default chain
 finds credentials (profiles, instance roles, ...).
 
 A sync lists the data source's prefix page by page and uses the ETag as the
-document version. Bedrock-style `<key>.metadata.json` sidecars are never
-documents.
+document version, with the ETag of the document's `<key>.metadata.json`
+file if it has one; metadata files are never documents.
 """
 
 import asyncio
@@ -23,17 +23,22 @@ from aiobotocore.session import ClientCreatorContext, get_session
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from okb.config import AppConfig, S3ConnectionConfig
-from okb.core.errors import InvalidInputError, StorageError
+from okb.core.errors import InvalidInputError, OkbError, ParseError, StorageError
+from okb.core.metadata import (
+    MAX_METADATA_BYTES,
+    METADATA_SUFFIX,
+    document_version,
+    is_metadata_file,
+    metadata_uri,
+)
 from okb.core.model import DataSourceConfiguration, S3Configuration
 from okb.core.source import DocumentSource, FetchedObject, ListPage, SourceObject, check_size
 
 if TYPE_CHECKING:
     from types_aiobotocore_s3 import S3Client
+    from types_aiobotocore_s3.type_defs import ObjectTypeDef
 
 log = logging.getLogger(__name__)
-
-METADATA_SUFFIX = ".metadata.json"
-"""Bedrock's sidecar files, which hold a document's metadata."""
 
 DEFAULT_REGION = "us-east-1"
 """When neither the connection nor the environment names one. S3-compatible
@@ -231,16 +236,41 @@ class S3Source:
         if cursor is not None:
             request["ContinuationToken"] = cursor
         response = await self._call(self._client.list_objects_v2(**request), "list")
+        items = response.get("Contents", [])
+        documents: dict[str, ObjectTypeDef] = {}
+        metadata: dict[str, str] = {}
+        """Metadata file ETags, by document key."""
+        for item in items:
+            key = item["Key"]
+            if key.endswith("/"):  # a folder marker
+                continue
+            if is_metadata_file(key):
+                metadata[key.removesuffix(METADATA_SUFFIX)] = _etag(item)
+            else:
+                documents[key] = item
+        truncated = response.get("IsTruncated", False)
+        if truncated and items:
+            # Keys come in order, and a document's metadata file comes after
+            # it. Every key between the two starts with the document's key,
+            # so the file may be on a later page only if the page's last key
+            # does: usually only the last document's. Those are looked up.
+            last = items[-1]["Key"]
+            later = [
+                key
+                for key in documents
+                if key not in metadata and last.startswith(key) and metadata_uri(key) > last
+            ]
+            for key in later:
+                if (version := await self._metadata_version(key)) is not None:
+                    metadata[key] = version
         objects = [
             SourceObject(
-                uri=f"s3://{self._bucket}/{item['Key']}",
-                version=item.get("ETag", "").strip('"'),
+                uri=f"s3://{self._bucket}/{key}",
+                version=document_version(_etag(item), metadata.get(key)),
                 size=item.get("Size", 0),
             )
-            for item in response.get("Contents", [])
-            if not item["Key"].endswith(("/", METADATA_SUFFIX))  # folder markers, sidecars
+            for key, item in documents.items()
         ]
-        truncated = response.get("IsTruncated", False)
         next_cursor = response.get("NextContinuationToken") if truncated else None
         return ListPage(objects=objects, next_cursor=next_cursor)
 
@@ -250,12 +280,47 @@ class S3Source:
         async with response["Body"] as body:
             check_size(response.get("ContentLength", 0), max_bytes)
             data = await self._call(body.read(), _READ)
+        metadata_version, metadata = await self._metadata_file(key) or (None, None)
         return FetchedObject(
             uri=uri,
-            version=response.get("ETag", "").strip('"'),
+            version=document_version(_etag(response), metadata_version),
             content_type=response.get("ContentType"),
             data=data,
+            metadata=metadata,
         )
+
+    async def _metadata_version(self, key: str) -> str | None:
+        """The ETag of a document's metadata file; `None` if it has none."""
+        try:
+            response = await self._client.head_object(Bucket=self._bucket, Key=metadata_uri(key))
+        except ClientError as e:
+            if _is_absent(e):
+                return None
+            raise self._failure(e, _READ) from None
+        except (NoCredentialsError, BotoCoreError, OSError) as e:
+            raise self._failure(e, _READ) from None
+        return _etag(response)
+
+    async def _metadata_file(self, key: str) -> tuple[str, bytes] | None:
+        """The ETag and content of a document's metadata file; `None` if it
+        has none."""
+        try:
+            response = await self._client.get_object(Bucket=self._bucket, Key=metadata_uri(key))
+        except ClientError as e:
+            if _is_absent(e):
+                return None
+            raise self._failure(e, _READ) from None
+        except (NoCredentialsError, BotoCoreError, OSError) as e:
+            raise self._failure(e, _READ) from None
+        async with response["Body"] as body:
+            size = response.get("ContentLength", 0)
+            if size > MAX_METADATA_BYTES:
+                raise ParseError(
+                    f"the metadata file is {size / 1024:.1f} KiB; the limit is "
+                    f"{MAX_METADATA_BYTES // 1024} KiB"
+                )
+            data = await self._call(body.read(), _READ)
+        return _etag(response), data
 
     def _key(self, uri: str) -> str:
         prefix = f"s3://{self._bucket}/"
@@ -267,19 +332,32 @@ class S3Source:
         """`verb`: what the call does to the bucket, for messages."""
         try:
             return await call
-        except ClientError as e:
+        except (ClientError, NoCredentialsError, BotoCoreError, OSError) as e:
+            raise self._failure(e, verb) from None
+
+    def _failure(self, e: Exception, verb: str) -> OkbError:
+        if isinstance(e, ClientError):
             if _is_transient(e):
                 # botocore already retried it; the sync retries it later.
                 log.warning("%s is unavailable: %s", self._where, e)
-                raise StorageError(f"{self._where} is unavailable", retryable=True) from None
-            raise _client_error(self._where, e, verb) from None
-        except NoCredentialsError:
-            raise InvalidInputError(
+                return StorageError(f"{self._where} is unavailable", retryable=True)
+            return _client_error(self._where, e, verb)
+        if isinstance(e, NoCredentialsError):
+            return InvalidInputError(
                 f"{self._where}: the connection has no credentials; ask the admin to configure them"
-            ) from None
-        except (BotoCoreError, OSError) as e:
-            log.warning("cannot reach %s: %s", self._where, e)
-            raise StorageError(f"cannot reach {self._where}", retryable=True) from None
+            )
+        log.warning("cannot reach %s: %s", self._where, e)
+        return StorageError(f"cannot reach {self._where}", retryable=True)
+
+
+def _etag(item: Mapping[str, Any]) -> str:
+    return str(item.get("ETag", "")).strip('"')
+
+
+def _is_absent(error: ClientError) -> bool:
+    """A missing key: HEAD answers a bare 404."""
+    code = str(error.response.get("Error", {}).get("Code", ""))
+    return code in {"NoSuchKey", "NotFound", "404"}
 
 
 _READ = "read objects in"
