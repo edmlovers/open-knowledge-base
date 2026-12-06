@@ -2464,6 +2464,17 @@
                 "type": "null"
               }
             ]
+          },
+          "overrideSearchType": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`SEMANTIC` or `HYBRID` (vector and keyword search fused with Reciprocal Rank Fusion). Defaults to the knowledge base's default search type."
           }
         },
         "additionalProperties": false,

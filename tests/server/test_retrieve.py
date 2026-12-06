@@ -185,6 +185,28 @@ def test_filters_on_metadata(bedrock: Any, knowledge_base: str) -> None:
     ) == ["fruit.md"]
 
 
+def test_hybrid_search_finds_a_keyword_the_vectors_miss(bedrock: Any, knowledge_base: str) -> None:
+    def best(search_type: str) -> dict[str, Any]:
+        response = bedrock.retrieve(
+            knowledgeBaseId=knowledge_base,
+            # Not in the vocabulary: its vector is closest to music.txt's.
+            retrievalQuery={"text": "pie"},
+            retrievalConfiguration={
+                "vectorSearchConfiguration": {
+                    "numberOfResults": 1,
+                    "overrideSearchType": search_type,
+                }
+            },
+        )
+        [result] = response["retrievalResults"]
+        return dict(result)
+
+    assert best("SEMANTIC")["location"]["s3Location"]["uri"].endswith("/docs/music.txt")
+    hybrid = best("HYBRID")
+    assert hybrid["location"]["s3Location"]["uri"].endswith("/docs/fruit.md")
+    assert 0 < hybrid["score"] <= 1
+
+
 def test_an_unknown_knowledge_base_is_not_found(bedrock: Any) -> None:
     for kb_id in (str(uuid.uuid4()), "ABCDEFGHIJ"):
         with pytest.raises(bedrock.exceptions.ResourceNotFoundException):
@@ -200,7 +222,7 @@ def test_an_unknown_knowledge_base_is_not_found(bedrock: Any) -> None:
             {
                 "retrievalQuery": {"text": "apple"},
                 "retrievalConfiguration": {
-                    "vectorSearchConfiguration": {"overrideSearchType": "HYBRID"}
+                    "vectorSearchConfiguration": {"overrideSearchType": "KEYWORD"}
                 },
             },
             "overrideSearchType",
